@@ -86,6 +86,9 @@ export interface SideviewDebugState {
     hitFlash?: boolean;
     attackFlash?: boolean;
     windup?: boolean;
+    /** play-fix r1: 是否处于冲撞中 / 收招窗口中。 */
+    lunge?: boolean;
+    recover?: boolean;
     knockX?: number;
   }[];
   /** 最近接触攻击信号 (攻击者 id 与场景时间 ms, 供可读性验收对应掉血)。 */
@@ -118,6 +121,13 @@ export interface SideviewDebugState {
   readonly hudFormText?: string;
   readonly hudCurseText?: string;
   readonly hudPickupsText?: string;
+  /** play-fix r1 调试字段 (只读新增): 首房 Q 提示是否可见、商店上次买药实际回血、
+   * Boss 冲撞地面预警是否可见。 */
+  qHintVisible?: boolean;
+  shopLastHeal?: number | null;
+  /** 修整 S1: 买药卡片实际渲染的状态文案 (如「已购 回血+5」)。 */
+  shopHealLabel?: string | null;
+  bossWarningVisible?: boolean;
 }
 
 export type SceneSideviewDebugState = Omit<SideviewDebugState, 'soundMuted' | 'bgmStarted'>;

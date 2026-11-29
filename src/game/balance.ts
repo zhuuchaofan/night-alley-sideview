@@ -323,7 +323,29 @@ export const SIDE_SWING_HEIGHT = 50;
 export const SIDE_SWING_DAMAGE = 6;
 export const SIDE_SWING_COOLDOWN = 0.25;
 export const SIDE_SWING_KNOCKBACK = 60;
-export const SIDE_CHARGE_THRESHOLD = 0.5;
+/** 蓄力转入阈值 ms (play-fix r1: Codex 评审建议 450ms 前摇; 原 SIDE_CHARGE_THRESHOLD 0.5s)。 */
+export const SIDE_CHARGE_MS = 450;
+/** 跳跃/轻击输入缓冲窗口 ms (play-fix r1: Codex 评审建议 100–120ms)。 */
+export const SIDE_INPUT_BUFFER_MS = 110;
+/** 离地宽限 ms: 走下平台边缘后仍可起跳 (play-fix r1: Codex 评审建议 80ms)。 */
+export const SIDE_COYOTE_MS = 80;
+/** 下+跳穿单向平台后, 玩家-平台碰撞体禁用的时长 ms (play-fix r1)。
+ * 350ms 内自由落体约 86px, 盖过身体 48px + 平台 16px 的重叠, 恢复碰撞时
+ * 玩家已完全落到平台之下 (250ms 只落 44px、仍重叠会被顶回平台上)。 */
+export const SIDE_DROP_THROUGH_MS = 350;
+/** Boss 冲撞三段 ms (play-fix r1: Codex 评审建议 450ms 前摇 / 350ms 冲撞 / 650ms 收招)。 */
+export const SIDE_BOSS_WINDUP_MS = 450;
+export const SIDE_BOSS_LUNGE_MS = 350;
+export const SIDE_BOSS_RECOVER_MS = 650;
+/** Boss 收招后追击间隔 ms: 一阶段 / 二阶段 (play-fix r1: 二阶段缩短出招间隔)。 */
+export const SIDE_BOSS_CHASE_MS = 2000;
+export const SIDE_BOSS_CHASE_MS_P2 = 1200;
+/** Boss 冲撞命中伤害 (play-fix r1: 静态接触扣血移除后, 伤害集中到冲撞)。 */
+export const SIDE_BOSS_LUNGE_DAMAGE = 4;
+/** 精英预教短冲 ms (play-fix r1: 大魔面一次短冲+收招, 作 Boss 冲撞预教)。 */
+export const SIDE_ELITE_LUNGE_WINDUP_MS = 250;
+export const SIDE_ELITE_LUNGE_MS = 280;
+export const SIDE_ELITE_RECOVER_MS = 500;
 export const SIDE_HEAVY_WIDTH = 140;
 export const SIDE_HEAVY_HEIGHT = 64;
 export const SIDE_HEAVY_DAMAGE = 12;
@@ -399,7 +421,8 @@ export function sideEnemyStatsForKind(kind: EnemyKind): SideEnemyConfig {
       kind,
       maxHp: BOSS_MAX_HP,
       speed: BOSS_SPEED,
-      contactDamage: BOSS_CONTACT_DAMAGE,
+      // play-fix r1: Boss 静态接触不再扣血, contactDamage 只在冲撞命中时结算 (= BOSS_CONTACT_DAMAGE)。
+      contactDamage: SIDE_BOSS_LUNGE_DAMAGE,
       attackCooldown: BOSS_ATTACK_COOLDOWN,
       coinDrops: 0,
       visualScale: 1.6,

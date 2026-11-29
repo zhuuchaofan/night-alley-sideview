@@ -22,7 +22,18 @@ import {
   SHOOTER_FIRE_COOLDOWN,
   SHOOTER_RANGE,
   SHOOTER_RETREAT_DIST,
-  SIDE_CHARGE_THRESHOLD,
+  SIDE_BOSS_CHASE_MS,
+  SIDE_BOSS_CHASE_MS_P2,
+  SIDE_BOSS_LUNGE_MS,
+  SIDE_BOSS_RECOVER_MS,
+  SIDE_BOSS_WINDUP_MS,
+  SIDE_CHARGE_MS,
+  SIDE_COYOTE_MS,
+  SIDE_DROP_THROUGH_MS,
+  SIDE_ELITE_LUNGE_MS,
+  SIDE_ELITE_LUNGE_WINDUP_MS,
+  SIDE_ELITE_RECOVER_MS,
+  SIDE_INPUT_BUFFER_MS,
   SIDE_COIN_PICKUP_RADIUS,
   SIDE_DASH_COOLDOWN,
   SIDE_DASH_DAMAGE,
@@ -132,6 +143,14 @@ interface EnemyUnit {
   aiTimer: number;
   lungeTimer: number;
   windupTimer: number;
+  /** Boss 冲撞 / 精英短冲后的收招窗口 (play-fix r1): 计时内怪站定不动、可打。 */
+  recoverTimer: number;
+  /** 本次冲撞是否已命中玩家 (play-fix r1: 冲撞每段只扣一次)。 */
+  lungeHitDone: boolean;
+  /** 精英预教短冲是否已用过 (play-fix r1: 每只精英只冲一次)。 */
+  eliteLunged: boolean;
+  /** Boss 本次蓄势的攻击模式 (play-fix r1: 蓄势开始即定, 预警与实际一致)。 */
+  bossAttackMode: 'lunge' | 'bolt';
   /** Boss 发弹帧计时 (纯视觉, updateEnemies 里递减; 仅 Boss 置位)。 */
   boltTimer: number;
   lungeDir: 1 | -1;
@@ -300,6 +319,31 @@ export class SideGameScene extends Phaser.Scene {
   private swingVisualTotal = 0;
   private jHeld = false;
   private jHoldStartMs = 0;
+  /** play-fix r1: 本次按住是否已在按下瞬间出过轻击 (按下即出轻击后, 松手只按蓄力判重击)。 */
+  private lightFiredThisHold = false;
+  /** play-fix r1: 轻击输入缓冲截止 (performance.now, 按下时若在冷却/翻滚/疾攻中则挂起, update 里消费)。 */
+  private attackBufferUntilMs = 0;
+  /** play-fix r1: 跳跃输入缓冲截止 (场景时钟 ms, update 顶部读边沿后记, 普通移动分支消费)。 */
+  private jumpBufferUntilMs = 0;
+  /** play-fix r1: 上一次着地的场景时钟 ms (离地宽限 80ms 的起点)。 */
+  private lastGroundedMs = 0;
+  /** play-fix r1: 下+跳穿平台后, 玩家-平台碰撞体恢复的场景时钟 ms。 */
+  private dropThroughUntilMs = 0;
+  /** play-fix r1: 玩家-平台碰撞体 (下+跳时短暂禁用, 穿下平台后恢复)。 */
+  private playerPlatformCollider!: Phaser.Physics.Arcade.Collider;
+  /** play-fix r1: 当前房间的单向平台矩形 (下+跳只在脚下确为平台时穿, 地面不穿)。 */
+  private platformRects: { x: number; y: number; w: number; h: number }[] = [];
+  /** play-fix r1: 首房 Q 提示 (entrance-1 一次, 切形态后消失)。 */
+  private qHintText?: Phaser.GameObjects.BitmapText;
+  private qHintShown = false;
+  /** play-fix r1: 商店 DOM「离开」按钮 (≥44 CSS px, 菜单关闭/场景重建时销毁)。 */
+  private shopLeaveButton: HTMLButtonElement | null = null;
+  /** play-fix r1: 上次买药实际回的血量 (不超过上限的部分, 供菜单原位显示)。 */
+  private shopLastHeal: number | null = null;
+  /** 修整 S1: 买药卡片实际渲染的状态文案 (如「已购 回血+5」), 供 E2E 核对可见文案。 */
+  private shopHealLabel: string | null = null;
+  /** play-fix r1: Boss 冲撞地面预警对象 (蓄势开始画、蓄势结束/换房/死亡时清)。 */
+  private bossWarningObjs: Phaser.GameObjects.GameObject[] = [];
 
   /** 触屏虚拟输入 (S2 (d)): 摇杆模拟值 [-1, 1]、按住攻击标志、边缘触发标志。
    * 边缘标志由 update() 读后每帧清掉, 不滞留。 */
@@ -348,9 +392,14 @@ export class SideGameScene extends Phaser.Scene {
 
   private clearGroup!: Phaser.GameObjects.Group;
   private clearCoinsText!: Phaser.GameObjects.BitmapText;
+  /** 修整 S2: 胜利面板两按钮的点击区 (纯视觉按钮, 判定见 bindInputs 的 pointerdown)。 */
+  private clearRetryBounds!: Phaser.Geom.Rectangle;
+  private clearTitleBounds!: Phaser.Geom.Rectangle;
 
   private keyA!: Phaser.Input.Keyboard.Key;
   private keyD!: Phaser.Input.Keyboard.Key;
+  private keyS!: Phaser.Input.Keyboard.Key;
+  private keyArrowDown!: Phaser.Input.Keyboard.Key;
   private keyLeft!: Phaser.Input.Keyboard.Key;
   private keyRight!: Phaser.Input.Keyboard.Key;
   private keyK!: Phaser.Input.Keyboard.Key;
@@ -477,6 +526,8 @@ export class SideGameScene extends Phaser.Scene {
             hitFlash: e.flashTimer > 0,
             attackFlash: e.attackFlashTimer > 0,
             windup: e.windupTimer > 0,
+            lunge: e.lungeTimer > 0,
+            recover: e.recoverTimer > 0,
             knockX: Math.round(e.knockX),
           };
         }),
@@ -485,6 +536,10 @@ export class SideGameScene extends Phaser.Scene {
         coinDropsAlive: this.coinDrops.filter((d) => d.kind === 'coin').length,
         form: this.form,
         maxHp: this.maxHp,
+        qHintVisible: Boolean(this.qHintText?.active && this.qHintText.visible),
+        shopLastHeal: this.shopLastHeal,
+        shopHealLabel: this.shopHealLabel,
+        bossWarningVisible: this.bossWarningObjs.length > 0,
         velocityX: Math.round((this.player.body as Phaser.Physics.Arcade.Body).velocity.x),
         switchCooldown: Number(this.switchCooldown.toFixed(3)),
         talismanCooldown: Number(this.talismanCooldown.toFixed(3)),
@@ -671,6 +726,18 @@ export class SideGameScene extends Phaser.Scene {
     this.swingVisualTotal = 0;
     this.jHeld = false;
     this.jHoldStartMs = 0;
+    this.lightFiredThisHold = false;
+    this.attackBufferUntilMs = 0;
+    this.jumpBufferUntilMs = 0;
+    this.lastGroundedMs = 0;
+    this.dropThroughUntilMs = 0;
+    this.platformRects = [];
+    this.destroyShopLeaveButton();
+    this.shopLastHeal = null;
+    this.shopHealLabel = null;
+    this.destroyBossWarning();
+    this.qHintText = undefined;
+    this.qHintShown = false;
     this.touchMoveX = 0;
     this.touchJDown = false;
     this.keyJDown = false;
@@ -721,6 +788,8 @@ export class SideGameScene extends Phaser.Scene {
     // 物理体: 与原平台同 x/y/w/h 的不可见静态体 (单向平台标志照旧)。
     const bodyRect = this.add.rectangle(x, y, w, h, 0x000000, 0).setVisible(false);
     this.platforms.add(bodyRect);
+    // play-fix r1: 记一份矩形, 下+跳只在脚下确为平台时穿 (地面不穿)。
+    this.platformRects.push({ x, y, w, h });
     const body = bodyRect.body as Phaser.Physics.Arcade.StaticBody;
     body.checkCollision.down = false;
     body.checkCollision.left = false;
@@ -745,7 +814,8 @@ export class SideGameScene extends Phaser.Scene {
       .setOffset(SIDE_PLAYER_BODY_OFFSET_X, SIDE_PLAYER_BODY_OFFSET_Y);
 
     this.physics.add.collider(this.player, this.groundGroup);
-    this.physics.add.collider(this.player, this.platforms);
+    // play-fix r1: 存下玩家-平台碰撞体, 下+跳穿平台时短暂禁用。
+    this.playerPlatformCollider = this.physics.add.collider(this.player, this.platforms);
 
     this.chargeBg = this.add.rectangle(0, 0, 44, 6, 0x17120c).setDepth(15).setVisible(false);
     this.chargeFill = this.add
@@ -807,7 +877,7 @@ export class SideGameScene extends Phaser.Scene {
 
   private createClearBanner(): void {
     const panel = this.add
-      .rectangle(ARENA_WIDTH / 2, 220, 480, 190, 0x1b2a4a, 0.95)
+      .rectangle(ARENA_WIDTH / 2, 250, 480, 260, 0x1b2a4a, 0.95)
       .setStrokeStyle(3, 0xe8b34b)
       .setDepth(25);
     const title = addPixelText(this, ARENA_WIDTH / 2, 165, '守夜成功', {
@@ -826,8 +896,47 @@ export class SideGameScene extends Phaser.Scene {
       origin: 0.5,
     }).setDepth(26);
 
-    this.clearGroup = this.add.group([panel, title, this.clearCoinsText, hint]);
+    // 修整 S2: 胜利面板此前只有键盘提示、没有可点按钮, 与结算屏 (GameOverScene)
+    // 同款补两个 (180×48, 与结算屏同坐标, 触屏/鼠标均可点); 面板加高以容纳按钮。
+    // 注意: 按钮不用 setInteractive——进输入插件 _list 会冲掉
+    // waitForDoorsRegistered 的 inputListSize === 门数断言; 改走场景级
+    // pointerdown 按实时坐标判定 (与选门同款入口, 见 bindInputs)。
+    this.clearRetryBounds = new Phaser.Geom.Rectangle(360 - 90, 345 - 24, 180, 48);
+    this.clearTitleBounds = new Phaser.Geom.Rectangle(600 - 90, 345 - 24, 180, 48);
+    const retryBtn = this.createClearBannerButton(360, 345, '再来一局', 0x2e2118, 0xe8b34b);
+    const titleBtn = this.createClearBannerButton(600, 345, '返回标题', 0x10182b, 0x8fa8c8);
+
+    this.clearGroup = this.add.group([
+      panel,
+      title,
+      this.clearCoinsText,
+      hint,
+      ...retryBtn,
+      ...titleBtn,
+    ]);
     this.clearGroup.setVisible(false);
+  }
+
+  /** 胜利面板按钮外观 (与 GameOverScene.createButton 同款: 180×48)。
+   * 纯视觉对象、不注册输入, 点击走场景级 pointerdown 坐标判定。 */
+  private createClearBannerButton(
+    x: number,
+    y: number,
+    label: string,
+    fillColor: number,
+    borderColor: number,
+  ): Phaser.GameObjects.GameObject[] {
+    const rect = this.add
+      .rectangle(x, y, 180, 48, fillColor)
+      .setStrokeStyle(2, borderColor)
+      .setDepth(26);
+
+    const text = addPixelText(this, x, y, label, {
+      size: 24,
+      color: PALETTE.paperWhite,
+      origin: 0.5,
+    }).setDepth(27);
+    return [rect, text];
   }
 
   /** 房间横幅 (enterRoom 时显示约 1.2s): 「夜巷 2/5 · 战斗 · 铜钱」。 */
@@ -866,6 +975,17 @@ export class SideGameScene extends Phaser.Scene {
     // 门点击统一入口: 按实时门区判定, 不依赖 bg 的 setInteractive 注册时序
     // (见 showDoors)。submitDoor 自带 doorUsed 锁定, 重复点击无效果。
     this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+      // 修整 S2: 胜利面板两按钮 (同款入口; 按钮本身不注册输入, 见 createClearBanner)。
+      if (this.stageCleared) {
+        if (this.clearRetryBounds.contains(pointer.x, pointer.y)) {
+          this.scene.restart({ seed: this.runSeed });
+          return;
+        }
+        if (this.clearTitleBounds.contains(pointer.x, pointer.y)) {
+          this.scene.start('TitleScene');
+          return;
+        }
+      }
       for (const door of this.doors) {
         if (door.bounds.contains(pointer.x, pointer.y)) {
           this.submitDoor(door.choice);
@@ -879,6 +999,9 @@ export class SideGameScene extends Phaser.Scene {
 
     this.keyA = kb.addKey(Phaser.Input.Keyboard.KeyCodes.A);
     this.keyD = kb.addKey(Phaser.Input.Keyboard.KeyCodes.D);
+    // 下方向键 (play-fix r1: 下+跳穿单向平台; S 与 Down 均可)。
+    this.keyS = kb.addKey(Phaser.Input.Keyboard.KeyCodes.S);
+    this.keyArrowDown = kb.addKey(Phaser.Input.Keyboard.KeyCodes.DOWN);
     this.keyLeft = kb.addKey(Phaser.Input.Keyboard.KeyCodes.LEFT);
     this.keyRight = kb.addKey(Phaser.Input.Keyboard.KeyCodes.RIGHT);
     this.keyK = kb.addKey(Phaser.Input.Keyboard.KeyCodes.K);
@@ -966,6 +1089,9 @@ export class SideGameScene extends Phaser.Scene {
 
     const cleanup = (): void => {
       this.events.off(Phaser.Scenes.Events.DESTROY, cleanup);
+      // 修整 B4: 场景退出 (SHUTDOWN/DESTROY) 时销毁商店「离开」按钮,
+      // 开店时死亡进结算屏也不残留 DOM 按钮。
+      this.destroyShopLeaveButton();
       this.events.off(Phaser.Scenes.Events.PRE_RENDER, this.applyRenderOffsets, this);
       this.events.off(Phaser.Scenes.Events.RENDER, this.restoreRenderOffsets, this);
       this.events.off(Phaser.Scenes.Events.POST_UPDATE, this.processPendingTransition, this);
@@ -997,14 +1123,20 @@ export class SideGameScene extends Phaser.Scene {
     this.events.on(Phaser.Scenes.Events.POST_UPDATE, this.processPendingTransition, this);
   }
 
-  /** 攻击按下: 键盘 J 与触屏攻击按钮共用。 */
+  /** 攻击按下: 键盘 J 与触屏攻击按钮共用。
+   * play-fix r1: 剑形态按下即出轻击 (50ms 内有效判定); 同一键按住 450ms
+   * 转入蓄力、松手出重击; 按下时若在冷却/翻滚/疾攻中, 轻击挂缓冲 110ms,
+   * 动作结束时 update 消费。
+   * 修整 B1: 缓冲有效期按下时一次记死, 不再逐帧续期 (动作期间冻结不走表);
+   * 短按 (松手时轻击未出) 保留待发, 动作结束后出轻击; 仍按住到动作结束时
+   * 不自动补刀 (蓄力在进行中, 松手时按蓄力时长结算); 系统取消清缓冲。
+   * 冷却按整段结算: 轻击出完即进冷却, 蓄力段不另起冷却 (重击在松手时再起一次)。 */
   private pressAttack(nowMs: number): void {
     if (
       this.activeOverlay !== null ||
       this.physics.world.isPaused ||
       this.gameOverTriggered ||
-      this.rollTimer > 0 ||
-      this.dashTimer > 0
+      this.stageCleared
     ) {
       return;
     }
@@ -1023,6 +1155,13 @@ export class SideGameScene extends Phaser.Scene {
     // threshold could otherwise be under-read by up to a frame (more under
     // hitching). event.timeStamp shares performance.now()'s time origin.
     this.jHoldStartMs = nowMs;
+    this.lightFiredThisHold = false;
+    if (this.rollTimer > 0 || this.dashTimer > 0 || this.swingCooldown > 0) {
+      this.attackBufferUntilMs = nowMs + SIDE_INPUT_BUFFER_MS;
+      return;
+    }
+    this.performSwordStrike(false);
+    this.lightFiredThisHold = true;
   }
 
   /** 攻击松开: 键盘 J 与触屏攻击按钮共用, 按蓄力时长结算轻/重击。 */
@@ -1039,6 +1178,12 @@ export class SideGameScene extends Phaser.Scene {
     // 只有两路都松开才结算 (Codex r1 B1: 原先触屏轻点会提前结束键盘 J 的蓄力, 反之亦然)。
     if (this.keyJDown || this.touchJDown) {
       return;
+    }
+    // 松手取消未触发的缓冲轻击: 键已松开, 不应在动作结束后再补一刀。
+    // 修整 B1: 短按保留待发——轻击未出、缓冲待执行时不清, 动作结束时
+    // update 消费; 轻击已出时缓冲恒为 0, 清除只是 no-op。
+    if (this.lightFiredThisHold) {
+      this.attackBufferUntilMs = 0;
     }
     this.releaseSwordAttack(nowMs - this.jHoldStartMs);
   }
@@ -1066,8 +1211,12 @@ export class SideGameScene extends Phaser.Scene {
       },
       onAttackCancel: () => {
         this.touchJDown = false;
-        this.jHeld = false;
-        this.hideChargeBar();
+        // 修整 B1: 系统取消清缓冲, 不补刀; 键盘 J 仍按住时蓄力继续 (jHeld 不动)。
+        this.attackBufferUntilMs = 0;
+        if (!this.keyJDown) {
+          this.jHeld = false;
+          this.hideChargeBar();
+        }
       },
       onRoll: () => {
         this.touchRollPressed = true;
@@ -1170,6 +1319,10 @@ export class SideGameScene extends Phaser.Scene {
       aiTimer: kind === 'shooter' ? SHOOTER_FIRE_COOLDOWN * 0.6 : kind === 'boss' ? 2.0 : 1.2,
       lungeTimer: 0,
       windupTimer: 0,
+      recoverTimer: 0,
+      lungeHitDone: false,
+      eliteLunged: false,
+      bossAttackMode: 'lunge',
       boltTimer: 0,
       lungeDir: -1,
       phase: 1,
@@ -1187,6 +1340,10 @@ export class SideGameScene extends Phaser.Scene {
 
   /** 销毁一只敌人: 先显式销毁它的 collider, 再销毁 sprite, 不留残留碰撞体。 */
   private destroyEnemyUnit(enemy: EnemyUnit): void {
+    // play-fix r1: Boss 死在蓄势里时, 地面预警不能留在场上。
+    if (enemy.kind === 'boss') {
+      this.destroyBossWarning();
+    }
     for (const collider of enemy.colliders) {
       collider.destroy();
     }
@@ -1259,6 +1416,16 @@ export class SideGameScene extends Phaser.Scene {
     this.showRoomBanner(
       `夜巷 ${this.roomIndex + 1}/${this.chain.slots.length} · ${template.label}`,
     );
+
+    // play-fix r1: 首房一次近身 Q 提示 (只出现一次, 切形态后消失; 不改房间几何)。
+    if (template.id === 'entrance-1' && !this.qHintShown) {
+      this.qHintShown = true;
+      this.qHintText = addPixelText(this, this.player.x, this.player.y - 64, '按 Q 切换形态', {
+        size: 12,
+        color: PALETTE.lanternYellow,
+        origin: 0.5,
+      }).setDepth(18);
+    }
 
     // 初始化后统一检查: 零敌人房 (商店、空宝箱) 进房即清房。
     if (this.enemies.length === 0) {
@@ -1335,6 +1502,17 @@ export class SideGameScene extends Phaser.Scene {
     this.jHeld = false;
     this.jHoldStartMs = 0;
     this.hideChargeBar();
+    this.lightFiredThisHold = false;
+    this.attackBufferUntilMs = 0;
+    this.jumpBufferUntilMs = 0;
+    this.lastGroundedMs = 0;
+    this.dropThroughUntilMs = 0;
+    this.platformRects = [];
+    this.destroyBossWarning();
+    this.destroyQHint();
+    if (this.playerPlatformCollider) {
+      this.playerPlatformCollider.active = true;
+    }
     this.swingVisualTimer = 0;
     this.switchVisualTimer = 0;
     this.talismanVisualTimer = 0;
@@ -1372,6 +1550,63 @@ export class SideGameScene extends Phaser.Scene {
     this.facing = 1;
     this.walkTimer = 0;
     this.walkFrameIndex = 0;
+  }
+
+  /** play-fix r1: 销毁首房 Q 提示 (切形态或换房时调用; qHintShown 不复位, 每局只出现一次)。 */
+  private destroyQHint(): void {
+    if (this.qHintText) {
+      this.qHintText.destroy();
+      this.qHintText = undefined;
+    }
+  }
+
+  /** play-fix r1: 玩家是否正站在某块单向平台上 (脚底与平台顶面贴合且水平重叠)。 */
+  private isStandingOnPlatform(): boolean {
+    const body = this.player.body as Phaser.Physics.Arcade.Body;
+    for (const p of this.platformRects) {
+      const top = p.y - p.h / 2;
+      if (
+        Math.abs(body.bottom - top) <= 6 &&
+        body.right > p.x - p.w / 2 &&
+        body.left < p.x + p.w / 2
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** play-fix r1: Boss 冲撞地面预警——沿冲撞方向画地面警示线 + 箭头 (蓄势期可见)。 */
+  private showBossWarning(enemy: EnemyUnit): void {
+    this.destroyBossWarning();
+    const dir = enemy.lungeDir;
+    const y = SIDE_GROUND_Y - 6;
+    const len = 260;
+    const x0 = enemy.sprite.x + dir * 30;
+    const line = this.add
+      .rectangle(x0 + (dir * len) / 2, y, len, 8, 0xb03a2e)
+      .setDepth(5)
+      .setAlpha(0.85);
+    const arrow = this.add
+      .triangle(x0 + dir * len, y, 0, -12, 0, 12, dir * 22, 0, 0xb03a2e)
+      .setDepth(5)
+      .setAlpha(0.9);
+    this.tweens.add({
+      targets: [line, arrow],
+      alpha: 0.35,
+      duration: 120,
+      yoyo: true,
+      repeat: -1,
+    });
+    this.bossWarningObjs.push(line, arrow);
+  }
+
+  private destroyBossWarning(): void {
+    for (const obj of this.bossWarningObjs) {
+      this.tweens.killTweensOf(obj);
+      obj.destroy();
+    }
+    this.bossWarningObjs = [];
   }
 
   private showRoomBanner(text: string): void {
@@ -1442,6 +1677,8 @@ export class SideGameScene extends Phaser.Scene {
     this.activeOverlay = kind;
     this.jHeld = false;
     this.jHoldStartMs = 0;
+    this.lightFiredThisHold = false;
+    this.attackBufferUntilMs = 0;
     this.touchJDown = false;
     this.hideChargeBar();
     this.physics.world.pause();
@@ -1453,6 +1690,8 @@ export class SideGameScene extends Phaser.Scene {
       obj.destroy();
     }
     this.overlayObjects = [];
+    // play-fix r1: 商店 DOM「离开」按钮随菜单一起销毁。
+    this.destroyShopLeaveButton();
     if (this.activeOverlay !== null) {
       this.activeOverlay = null;
       if (this.scene.isActive() && !this.hitstopEvent) {
@@ -1534,6 +1773,55 @@ export class SideGameScene extends Phaser.Scene {
       return;
     }
     this.pauseForOverlay('shop');
+    this.buildShopMenu();
+    this.createShopLeaveButton();
+  }
+
+  /** play-fix r1: 商店 DOM「离开」按钮 (120×48 CSS px, 触屏/鼠标均可点)。
+   * Phaser 画布内的按钮尺寸随画布缩放、窄视口下不足 44 CSS px, 故用 DOM 按钮
+   * 保证尺寸; 按钮只在菜单打开期间存在, 关闭/重建时销毁。 */
+  private createShopLeaveButton(): void {
+    const container = document.getElementById('game-container');
+    if (!container || this.shopLeaveButton) {
+      return;
+    }
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = 'shop-leave-btn';
+    btn.textContent = '离开';
+    btn.setAttribute('aria-label', '离开商店');
+    btn.style.position = 'absolute';
+    btn.style.left = '50%';
+    btn.style.bottom = '18px';
+    btn.style.transform = 'translateX(-50%)';
+    btn.style.minWidth = '120px';
+    btn.style.height = '48px';
+    btn.style.fontSize = '18px';
+    btn.style.zIndex = '30';
+    btn.style.background = '#2e2118';
+    btn.style.color = '#fbf6e9';
+    btn.style.border = '2px solid #e8b34b';
+    btn.style.borderRadius = '6px';
+    btn.style.cursor = 'pointer';
+    btn.addEventListener('click', () => this.closeOverlay());
+    container.appendChild(btn);
+    this.shopLeaveButton = btn;
+  }
+
+  private destroyShopLeaveButton(): void {
+    if (this.shopLeaveButton) {
+      this.shopLeaveButton.remove();
+      this.shopLeaveButton = null;
+    }
+  }
+
+  /** play-fix r1: 重建商店菜单内容 (余额/库存/实际回血量原位更新)。
+   * openShopMenu 与 buyShopItem 共用: 购买后只重建、不关菜单, 世界保持暂停。 */
+  private buildShopMenu(): void {
+    for (const obj of this.overlayObjects) {
+      obj.destroy();
+    }
+    this.overlayObjects = [];
 
     const backdrop = this.add
       .rectangle(ARENA_WIDTH / 2, ARENA_HEIGHT / 2, ARENA_WIDTH, ARENA_HEIGHT, 0x10182b, 0.72)
@@ -1582,11 +1870,22 @@ export class SideGameScene extends Phaser.Scene {
       })
         .setAlpha(affordable ? 1 : 0.5)
         .setDepth(29);
+      const statusLabel = bought
+        ? item.id === 'heal' && this.shopLastHeal !== null
+          ? `已购 回血+${this.shopLastHeal}`
+          : '已购'
+        : affordable
+          ? `${item.cost} 铜钱`
+          : '铜钱不足';
+      // 修整 S1: 记下买药卡片实际渲染的文案, 供 E2E 核对可见回血文案 (不只内部字段)。
+      if (item.id === 'heal') {
+        this.shopHealLabel = statusLabel;
+      }
       const statusText = addPixelText(
         this,
         cx,
         cy + 58,
-        bought ? '已购' : affordable ? `${item.cost} 铜钱` : '铜钱不足',
+        statusLabel,
         {
           size: 12,
           color: bought ? PALETTE.jadeGreen : affordable ? PALETTE.lanternYellow : PALETTE.vermilion,
@@ -1608,6 +1907,8 @@ export class SideGameScene extends Phaser.Scene {
     this.coins -= item.cost;
     this.shopPurchased.add(item.id);
     if (item.id === 'heal') {
+      // play-fix r1: 记本次实际回血 (不超过上限的部分), 菜单原位显示。
+      this.shopLastHeal = Math.min(10, this.maxHp - this.hp);
       this.hp = Math.min(this.maxHp, this.hp + 10);
     } else if (item.id === 'sword_up') {
       this.swordDamageBonus += 2;
@@ -1615,7 +1916,9 @@ export class SideGameScene extends Phaser.Scene {
       this.talismanDamageBonus += 2;
     }
     playSound('levelUp');
-    this.closeOverlay();
+    // play-fix r1: 买完留在店里, 只重建菜单 (余额/库存/实际回血量原位更新),
+    // 世界保持暂停; 离开只走「离开」按钮或 F/Esc。
+    this.buildShopMenu();
     this.updateHud();
   }
 
@@ -1793,7 +2096,16 @@ export class SideGameScene extends Phaser.Scene {
       return;
     }
 
-    if (held >= SIDE_CHARGE_THRESHOLD * 1000) {
+    // play-fix r1: 按下已出过轻击时, 松手只按蓄力判重击 (轻击不重复出);
+    // 未出过轻击时走旧路 (缓冲期内松手、或冷却中按下后松手)。
+    if (this.lightFiredThisHold) {
+      this.lightFiredThisHold = false;
+      if (held >= SIDE_CHARGE_MS) {
+        this.performSwordStrike(true);
+      }
+      return;
+    }
+    if (held >= SIDE_CHARGE_MS) {
       this.performSwordStrike(true);
     } else if (this.swingCooldown <= 0) {
       this.performSwordStrike(false);
@@ -1909,12 +2221,16 @@ export class SideGameScene extends Phaser.Scene {
     this.form = this.form === 'sword' ? 'talisman' : 'sword';
     this.switchCooldown = SIDE_SWITCH_COOLDOWN;
     this.switchVisualTimer = SIDE_SWITCH_VISUAL_DURATION;
+    // play-fix r1: 切过形态, 首房 Q 提示即完成使命。
+    this.destroyQHint();
 
     // 切换取消当前动作：挥剑 / 符纸 / 蓄力 / 翻滚 / 疾攻全部取消
     this.swingVisualTimer = 0;
     this.talismanVisualTimer = 0;
     this.jHeld = false;
     this.jHoldStartMs = 0;
+    this.lightFiredThisHold = false;
+    this.attackBufferUntilMs = 0;
     this.hideChargeBar();
     if (this.rollTimer > 0) {
       this.rollTimer = 0;
@@ -2428,14 +2744,53 @@ export class SideGameScene extends Phaser.Scene {
     const moveInput = Phaser.Math.Clamp(digitalMove + this.touchMoveX, -1, 1);
 
     // 触屏边缘标志 (翻滚/疾攻): 与 JustDown 一并读, 读后每帧清掉 (无论是否触发, 不滞留)。
-    // 注意 JustDown 是破坏性读取 (读一次即清): 跳跃的 JustDown 必须留在原分支里读,
-    // 否则翻滚/疾攻期间按下的跳会被提前消费、动作结束也不会起跳 (Codex r1 B3:
-    // 原版只在普通移动分支读 JustDown, 边沿会保留到动作结束才消费)。
+    // 注意 JustDown 是破坏性读取 (读一次即清, 松键时也清): 跳跃的 JustDown
+    // 在此统一读一次、记进 110ms 输入缓冲 (play-fix r1), 不再只在普通移动
+    // 分支里读——否则翻滚/疾攻期间短按的跳在动作结束前就过期丢失。
+    // 翻滚/疾攻期间缓冲顺延 (每帧续到动作结束 +110ms), 保住 B3 的滚中按跳行为:
+    // 旧版边沿在动作期间不被读、自然保留到动作结束, 新缓冲须等效。
     const rollQueued =
       Phaser.Input.Keyboard.JustDown(this.keyShift) || this.touchRollPressed;
     const dashQueued = Phaser.Input.Keyboard.JustDown(this.keyL) || this.touchDashPressed;
     this.touchRollPressed = false;
     this.touchDashPressed = false;
+
+    const jumpEdge =
+      Phaser.Input.Keyboard.JustDown(this.keyK) ||
+      Phaser.Input.Keyboard.JustDown(this.keySpace) ||
+      this.touchJumpPressed;
+    this.touchJumpPressed = false;
+    if (jumpEdge) {
+      this.jumpBufferUntilMs = this.time.now + SIDE_INPUT_BUFFER_MS;
+    }
+    if (this.jumpBufferUntilMs > 0 && this.time.now > this.jumpBufferUntilMs) {
+      this.jumpBufferUntilMs = 0;
+    }
+    // 修整 B1: 轻击缓冲有效期按下时一次记死, 动作期间冻结不走表
+    // (翻滚/疾攻结束的同一帧消费处先于下一帧的过期检查, 短按不丢);
+    // 只续跳跃缓冲 (已锁定的 B3 滚中按跳行为不动), 轻击缓冲不再逐帧续期。
+    if (
+      this.attackBufferUntilMs > 0 &&
+      this.rollTimer <= 0 &&
+      this.dashTimer <= 0 &&
+      performance.now() > this.attackBufferUntilMs
+    ) {
+      this.attackBufferUntilMs = 0;
+    }
+    if (this.rollTimer > 0 || this.dashTimer > 0) {
+      // 动作期间跳跃缓冲不走表: 顺延到动作结束, 结束时仍有 110ms 可执行。
+      if (this.jumpBufferUntilMs > 0) {
+        this.jumpBufferUntilMs = this.time.now + SIDE_INPUT_BUFFER_MS;
+      }
+    }
+    // 下+跳穿平台计时到: 恢复玩家-平台碰撞 (玩家此时已落到平台之下)。
+    if (
+      this.dropThroughUntilMs > 0 &&
+      this.time.now >= this.dropThroughUntilMs
+    ) {
+      this.dropThroughUntilMs = 0;
+      this.playerPlatformCollider.active = true;
+    }
 
     const body = this.player.body as Phaser.Physics.Arcade.Body;
 
@@ -2466,6 +2821,8 @@ export class SideGameScene extends Phaser.Scene {
       this.dashTimer <= 0
     ) {
       this.jHeld = false;
+      this.lightFiredThisHold = false;
+      this.attackBufferUntilMs = 0;
       this.hideChargeBar();
       if (moveInput !== 0) {
         this.facing = moveInput > 0 ? 1 : -1;
@@ -2484,6 +2841,8 @@ export class SideGameScene extends Phaser.Scene {
       this.rollTimer <= 0
     ) {
       this.jHeld = false;
+      this.lightFiredThisHold = false;
+      this.attackBufferUntilMs = 0;
       this.hideChargeBar();
       if (moveInput !== 0) {
         this.facing = moveInput > 0 ? 1 : -1;
@@ -2531,17 +2890,30 @@ export class SideGameScene extends Phaser.Scene {
       }
       body.setVelocityX(moveInput * PLAYER_SPEED);
 
-      // 跳跃边沿 (键盘 JustDown / 触屏点按) 在此分支读: 翻滚/疾攻期间按下,
-      // 边沿保留到动作结束、回到普通移动且着地时才消费 (与 (c) 前行为一致)。
-      const jumpPressed =
-        Phaser.Input.Keyboard.JustDown(this.keyK) ||
-        Phaser.Input.Keyboard.JustDown(this.keySpace) ||
-        this.touchJumpPressed;
-      this.touchJumpPressed = false;
-      if (jumpPressed && body.blocked.down) {
-        body.setVelocityY(SIDE_JUMP_VELOCITY);
-        this.spawnDust(this.player.x, this.player.y + 20, 3);
-        this.startSquash('crouch');
+      // play-fix r1: 跳跃消费输入缓冲 (update 顶部已统一读边沿并记缓冲)。
+      // 着地时刷新离地宽限起点; 缓冲内且着地或在 80ms 宽限内则起跳。
+      // 下+跳: 脚下确为单向平台时穿下 (地面上按跳仍正常起跳)。
+      if (body.blocked.down) {
+        this.lastGroundedMs = this.time.now;
+      }
+      if (this.jumpBufferUntilMs > 0) {
+        const grounded = body.blocked.down;
+        const coyote = this.time.now - this.lastGroundedMs <= SIDE_COYOTE_MS;
+        if (grounded || coyote) {
+          this.jumpBufferUntilMs = 0;
+          // 修整 B2: 每次着地只提供一次起跳机会——起跳/下穿即消费离地宽限
+          // (置为过期值), 空中二次跳与下穿后立即跳均无效。
+          this.lastGroundedMs = this.time.now - SIDE_COYOTE_MS - 1;
+          const downHeld = this.keyS.isDown || this.keyArrowDown.isDown;
+          if (downHeld && grounded && this.isStandingOnPlatform()) {
+            this.dropThroughUntilMs = this.time.now + SIDE_DROP_THROUGH_MS;
+            this.playerPlatformCollider.active = false;
+          } else {
+            body.setVelocityY(SIDE_JUMP_VELOCITY);
+            this.spawnDust(this.player.x, this.player.y + 20, 3);
+            this.startSquash('crouch');
+          }
+        }
       }
     }
 
@@ -2582,6 +2954,30 @@ export class SideGameScene extends Phaser.Scene {
       this.speedLineTimer = 0;
     }
 
+    // play-fix r1: 缓冲的轻击在冷却/翻滚/疾攻结束后补出 (按下即出的同款判定)。
+    // 修整 B1: 仍按住到动作结束时不自动补刀 (蓄力在进行中, 松手时按蓄力时长结算)。
+    if (
+      this.attackBufferUntilMs > 0 &&
+      this.form === 'sword' &&
+      !this.lightFiredThisHold &&
+      !this.jHeld &&
+      this.swingCooldown <= 0 &&
+      this.rollTimer <= 0 &&
+      this.dashTimer <= 0 &&
+      this.activeOverlay === null &&
+      !this.gameOverTriggered &&
+      !this.stageCleared
+    ) {
+      this.attackBufferUntilMs = 0;
+      this.performSwordStrike(false);
+      this.lightFiredThisHold = true;
+    }
+
+    // play-fix r1: 首房 Q 提示跟随玩家 (切形态或换房时销毁)。
+    if (this.qHintText?.active) {
+      this.qHintText.setPosition(this.player.x, this.player.y - 64);
+    }
+
     // Hold-J: sword form charges; talisman form auto-fires on cooldown without charging
     if (this.form === 'talisman') {
       if (this.jHeld) {
@@ -2603,7 +2999,7 @@ export class SideGameScene extends Phaser.Scene {
         this.releaseSwordAttack();
       } else {
         const heldMs = performance.now() - this.jHoldStartMs;
-        const ratio = Math.min(1, heldMs / (SIDE_CHARGE_THRESHOLD * 1000));
+        const ratio = Math.min(1, heldMs / SIDE_CHARGE_MS);
         const barY = this.player.y - 38;
         this.chargeBg.setPosition(this.player.x, barY).setVisible(true);
         this.chargeFill
@@ -2813,21 +3209,26 @@ export class SideGameScene extends Phaser.Scene {
         enemy.sprite.setTexture(enemyHitTextureKey(enemy.kind));
       } else if (enemy.boltTimer > 0 && enemy.kind === 'boss') {
         enemy.sprite.setTexture(p2 ? 'enemy_boss_p2_bolt_1' : 'enemy_boss_bolt_1');
-      } else if (enemy.lungeTimer > 0 && (enemy.kind === 'swift' || enemy.kind === 'boss')) {
+      } else if (enemy.lungeTimer > 0 && (enemy.kind === 'swift' || enemy.kind === 'boss' || enemy.kind === 'elite')) {
         if (enemy.kind === 'swift') {
           enemy.sprite.setTexture('enemy_swift_lunge_1');
+        } else if (enemy.kind === 'elite') {
+          // play-fix r1: 精英短冲用攻击帧, 预教看得见。
+          enemy.sprite.setTexture('enemy_elite_attack_1');
         } else {
           // 前段头肩先出，后段背纸追上。沿用冲锋计时，只切纹理。
           const frame = enemy.lungeTimer > 0.26 ? 1 : 2;
           enemy.sprite.setTexture(p2 ? `enemy_boss_p2_lunge_${frame}` : `enemy_boss_lunge_${frame}`);
         }
-      } else if (enemy.windupTimer > 0 && (enemy.kind === 'swift' || enemy.kind === 'boss')) {
+      } else if (enemy.windupTimer > 0 && (enemy.kind === 'swift' || enemy.kind === 'boss' || enemy.kind === 'elite')) {
         enemy.sprite.setTexture(
           enemy.kind === 'swift'
             ? 'enemy_swift_windup_1'
-            : p2
-              ? 'enemy_boss_p2_windup_1'
-              : 'enemy_boss_windup_1',
+            : enemy.kind === 'elite'
+              ? 'enemy_elite_attack_1'
+              : p2
+                ? 'enemy_boss_p2_windup_1'
+                : 'enemy_boss_windup_1',
         );
       } else if (enemy.attackFlashTimer > 0) {
         // 有专属攻击帧的种用攻击帧; swift/boss 保持剪影。
@@ -2876,6 +3277,14 @@ export class SideGameScene extends Phaser.Scene {
         enemy.contactCooldown <= 0 &&
         rectsStrictlyOverlap(pBounds, this.bodyBounds(enemy.sprite))
       ) {
+        // play-fix r1: Boss 静态接触不再扣血, 伤害只集中到冲撞 (每段冲撞只扣一次 4)。
+        // 普通怪接触 1/1.75s 不动。
+        if (enemy.kind === 'boss' && enemy.lungeTimer <= 0) {
+          continue;
+        }
+        if (enemy.kind === 'boss' && enemy.lungeHitDone) {
+          continue;
+        }
         enemy.contactCooldown = enemy.attackCooldown;
         enemy.attackFlashTimer = 0.18;
         // 接触攻击即刻换攻击帧 (与下一帧纹理块的 attackFlash 分支一致):
@@ -2898,6 +3307,9 @@ export class SideGameScene extends Phaser.Scene {
         this.contactSignals.push({ enemyId: enemy.id, timeMs: Math.round(this.time.now) });
         if (this.contactSignals.length > 32) {
           this.contactSignals.shift();
+        }
+        if (enemy.kind === 'boss') {
+          enemy.lungeHitDone = true;
         }
         this.applyPlayerDamage(this.getEnemyContactDamage(enemy.contactDamage));
         if (this.gameOverTriggered) {
@@ -3095,11 +3507,26 @@ export class SideGameScene extends Phaser.Scene {
         this.spawnFloatingNumber(eBody.center.x, eBody.center.y - 38, '狂暴', PALETTE.vermilion);
         this.cameras.main.shake(100, 0.006, true);
       }
-      enemy.aiTimer = Math.max(0, enemy.aiTimer - dt);
       const moveSpeed = enemy.phase === 2 ? enemy.speed * 1.15 : enemy.speed;
 
+      // play-fix r1: 冲撞三段——450ms 前摇 (地面预警) → 350ms 冲撞 (撞到扣 4)
+      // → 650ms 收招 (站定可打)。二阶段: 三弹 + 缩短出招间隔, 仍保留收招窗口。
+      // 静态接触扣血已移除 (见 updateEnemies): 平时贴住 Boss 不再掉血。
+      if (enemy.recoverTimer > 0) {
+        enemy.recoverTimer = Math.max(0, enemy.recoverTimer - dt);
+        eBody.setVelocityX(0);
+        enemy.sprite.setFlipX(faceDir < 0);
+        return;
+      }
       if (enemy.lungeTimer > 0) {
         enemy.lungeTimer = Math.max(0, enemy.lungeTimer - dt);
+        if (enemy.lungeTimer === 0) {
+          // 冲撞结束才进收招 (收招计时不在蓄势结束时起, 否则收招会先于冲撞跑完)。
+          enemy.recoverTimer = SIDE_BOSS_RECOVER_MS / 1000;
+          eBody.setVelocityX(0);
+          enemy.sprite.setFlipX(faceDir < 0);
+          return;
+        }
         eBody.setVelocityX(enemy.lungeDir * moveSpeed * 1.85);
         enemy.sprite.setFlipX(enemy.lungeDir < 0);
         return;
@@ -3109,7 +3536,8 @@ export class SideGameScene extends Phaser.Scene {
         eBody.setVelocityX(0);
         enemy.sprite.setFlipX(faceDir < 0);
         if (enemy.windupTimer === 0) {
-          if (Math.abs(dx) > 140 || (enemy.phase === 2 && Math.abs(dx) > 100)) {
+          this.destroyBossWarning();
+          if (enemy.bossAttackMode === 'bolt') {
             const baseAngle = Math.atan2(
               this.player.y - eBody.center.y,
               this.player.x - eBody.center.x,
@@ -3127,25 +3555,80 @@ export class SideGameScene extends Phaser.Scene {
             }
             // 发弹帧 (纯视觉计时器, updateEnemies 里递减)。
             enemy.boltTimer = 0.2;
+            // 发弹无冲撞段, 蓄势结束即进收招。
+            enemy.recoverTimer = SIDE_BOSS_RECOVER_MS / 1000;
           } else {
-            enemy.lungeTimer = 0.35;
-            enemy.lungeDir = faceDir;
+            enemy.lungeTimer = SIDE_BOSS_LUNGE_MS / 1000;
+            enemy.lungeHitDone = false;
           }
-          enemy.aiTimer = enemy.phase === 2 ? 2.4 : 3.2;
+          enemy.aiTimer =
+            enemy.phase === 2 ? SIDE_BOSS_CHASE_MS_P2 / 1000 : SIDE_BOSS_CHASE_MS / 1000;
         }
         return;
       }
       if (enemy.aiTimer <= 0) {
-        enemy.windupTimer = 0.4;
+        // 蓄势开始即定攻击模式: 远则发弹、近则冲撞; 冲撞方向当场锁定、
+        // 地面预警按此方向画, 预警与实际冲撞一致。
+        const far = Math.abs(dx) > (enemy.phase === 2 ? 100 : 140);
+        enemy.bossAttackMode = far ? 'bolt' : 'lunge';
+        enemy.windupTimer = SIDE_BOSS_WINDUP_MS / 1000;
+        if (!far) {
+          enemy.lungeDir = faceDir;
+          this.showBossWarning(enemy);
+        }
         eBody.setVelocityX(0);
         return;
       }
+      enemy.aiTimer = Math.max(0, enemy.aiTimer - dt);
       eBody.setVelocityX(dir * moveSpeed);
       if (dir !== 0) {
         // 退回停手距离时仍面向玩家 (dir 此时背向玩家)。
         enemy.sprite.setFlipX(faceDir < 0);
       }
       return;
+    }
+
+    if (enemy.kind === 'elite') {
+      // play-fix r1: 精英预教——每只大魔面一生冲一次短冲 + 收招, 作 Boss 冲撞的预教。
+      // 只加行为, 不动精英数值 (接触伤害仍 1/1.75s, 冲撞本身不另扣血)。
+      enemy.aiTimer = Math.max(0, enemy.aiTimer - dt);
+      if (enemy.recoverTimer > 0) {
+        enemy.recoverTimer = Math.max(0, enemy.recoverTimer - dt);
+        eBody.setVelocityX(0);
+        enemy.sprite.setFlipX(faceDir < 0);
+        return;
+      }
+      if (enemy.lungeTimer > 0) {
+        enemy.lungeTimer = Math.max(0, enemy.lungeTimer - dt);
+        if (enemy.lungeTimer === 0) {
+          // 冲撞结束才进收招 (与 Boss 同款时序)。
+          enemy.recoverTimer = SIDE_ELITE_RECOVER_MS / 1000;
+          eBody.setVelocityX(0);
+          enemy.sprite.setFlipX(faceDir < 0);
+          return;
+        }
+        eBody.setVelocityX(enemy.lungeDir * enemy.speed * 1.8);
+        enemy.sprite.setFlipX(enemy.lungeDir < 0);
+        return;
+      }
+      if (enemy.windupTimer > 0) {
+        enemy.windupTimer = Math.max(0, enemy.windupTimer - dt);
+        eBody.setVelocityX(0);
+        enemy.sprite.setFlipX(faceDir < 0);
+        if (enemy.windupTimer === 0) {
+          enemy.lungeTimer = SIDE_ELITE_LUNGE_MS / 1000;
+          enemy.lungeDir = faceDir;
+          enemy.aiTimer = 2.5;
+        }
+        return;
+      }
+      if (!enemy.eliteLunged && enemy.aiTimer <= 0 && Math.abs(dx) < 180 && Math.abs(dy) < 48) {
+        enemy.eliteLunged = true;
+        enemy.windupTimer = SIDE_ELITE_LUNGE_WINDUP_MS / 1000;
+        eBody.setVelocityX(0);
+        return;
+      }
+      // 未触发短冲时走通用追击 (函数末尾)。
     }
 
     // paper, lantern, elite: 稳定追击玩家

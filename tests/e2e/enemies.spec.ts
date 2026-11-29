@@ -26,11 +26,41 @@ test.describe('Night Alley S2 Slice (b): Contact, Separation & 6 Enemy Kinds', (
       expect(e0!.bodyBottom - e0!.bodyTop).toBe(46);
 
       // Wait for contact hit flash (attackFlash === true) and verify body size stays 28x46.
-      await page.waitForFunction(
-        () => window.__SIDEVIEW_DEBUG__?.getState().enemyInfos?.[0]?.attackFlash === true,
-        undefined,
-        { timeout: 1000 },
-      );
+      // play-fix r1: Boss 静态接触不再扣血、不再触发接触闪光, 故 Boss 改由挥剑命中
+      // 闪光 (hitFlash) 验证同一条不变量 (闪光时身体盒仍 28x46); 纸人/精英仍走接触闪光。
+      if (kind === 'boss') {
+        await page.keyboard.down('KeyJ');
+        await page.waitForFunction(
+          () => window.__SIDEVIEW_DEBUG__?.getState().enemyInfos?.[0]?.hitFlash === true,
+          undefined,
+          { timeout: 1000 },
+        );
+        await page.keyboard.up('KeyJ');
+        // 修整 B3: 补回原覆盖——实际冲撞攻击帧 (attackFlash) 时身体盒仍 28x46。
+        // 冻结 Boss 不冲撞, 故重进 Boss 房用活 Boss: 贴身等一次真冲撞命中。
+        await page.evaluate(() => {
+          window.__SIDEVIEW_DEBUG__?.clearEnemies?.();
+          window.__SIDEVIEW_DEBUG__?.enterTemplate?.('boss-1');
+          window.__SIDEVIEW_DEBUG__?.setHp(30);
+        });
+        const liveBoss = (await getState(page)).enemyInfos?.[0];
+        expect(liveBoss?.kind).toBe('boss');
+        await page.evaluate(
+          (bx) => window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(bx - 32, 478),
+          liveBoss!.x,
+        );
+        await page.waitForFunction(
+          () => window.__SIDEVIEW_DEBUG__?.getState().enemyInfos?.[0]?.attackFlash === true,
+          undefined,
+          { timeout: 15000 },
+        );
+      } else {
+        await page.waitForFunction(
+          () => window.__SIDEVIEW_DEBUG__?.getState().enemyInfos?.[0]?.attackFlash === true,
+          undefined,
+          { timeout: 1000 },
+        );
+      }
       const flashing = await getState(page);
       const eFlash = flashing.enemyInfos?.[0];
       expect(eFlash).toBeDefined();
@@ -401,7 +431,8 @@ test.describe('Night Alley S2 Slice (b): Contact, Separation & 6 Enemy Kinds', (
     expect(volleyT2 - volleyT1).toBeGreaterThanOrEqual(2500);
     expect(volleyT2 - volleyT1).toBeLessThanOrEqual(3500);
 
-    // 3. Elite (36 HP): S1.5 heavy hit (hold KeyJ 520ms = 12 dmg) triggers hitstop, hitFlash, knockX, stable 28x46 body, and drops exactly 3 coins.
+    // 3. Elite (36 HP): S1.5 heavy hit (hold KeyJ 520ms = 轻 6 + 重 12 = 18 dmg, play-fix r1
+    // 按下即出轻击; 旧断言 24 建立在松手才结算上) triggers hitstop, hitFlash, knockX, stable 28x46 body, and drops exactly 3 coins.
     const coinsBefore = (await getState(page)).coins;
     await page.evaluate(() => {
       window.__SIDEVIEW_DEBUG__?.clearEnemies?.();
@@ -420,7 +451,7 @@ test.describe('Night Alley S2 Slice (b): Contact, Separation & 6 Enemy Kinds', (
     const eliteAfterHeavy = await getState(page);
     expect(eliteAfterHeavy.hitstopsApplied).toBeGreaterThan(hitstopsBefore);
     expect(eliteAfterHeavy.heavyShakesApplied).toBeGreaterThan(heavyShakesBefore);
-    expect(eliteAfterHeavy.enemyInfos?.[0].hp).toBe(24);
+    expect(eliteAfterHeavy.enemyInfos?.[0].hp).toBe(18);
     expect(eliteAfterHeavy.enemyInfos?.[0].hitFlash).toBe(true);
     expect(eliteAfterHeavy.enemyInfos?.[0].knockX).not.toBe(0);
     expect(eliteAfterHeavy.enemyInfos![0].bodyRight - eliteAfterHeavy.enemyInfos![0].bodyLeft).toBe(28);
