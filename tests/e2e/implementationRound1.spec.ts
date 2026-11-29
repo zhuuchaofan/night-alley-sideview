@@ -441,12 +441,22 @@ test('满灯开局属性与血契叠加，切房不重复套用', async ({ page 
     hp: 40, maxHp: 40, coins: 0, swordDamage: 7, heavyDamage: 13, talismanDamage: 5,
   });
   await pressKey(page, 'Shift');
+  await page.waitForFunction(
+    () => window.__SIDEVIEW_DEBUG__?.getState().rolling === true,
+    undefined,
+    { timeout: 5000 },
+  );
   const rolling = await getState(page);
   expect(rolling.rolling).toBe(true);
   expect(rolling.rollCooldown).toBeGreaterThan(1.5);
   expect(rolling.rollCooldown).toBeLessThanOrEqual(1.75);
-  await page.waitForTimeout(240);
-  expect((await getState(page)).rolling).toBe(false);
+  // 等游戏内状态翻滚结束再断言, 不用墙钟等 240ms: 负载下帧变慢、游戏内时间
+  // (每帧 dt 钳制 50ms) 走得比墙钟慢, 240ms 墙钟未必走完 300ms 翻滚。
+  await page.waitForFunction(
+    () => window.__SIDEVIEW_DEBUG__?.getState().rolling === false,
+    undefined,
+    { timeout: 5000 },
+  );
   await pressKey(page, 'KeyQ');
   expect((await getState(page)).switchCooldown).toBeLessThanOrEqual(0.9);
   await page.evaluate(() => window.__SIDEVIEW_DEBUG__?.enterTemplate?.('combat-1', 1));

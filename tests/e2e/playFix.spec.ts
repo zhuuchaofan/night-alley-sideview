@@ -182,10 +182,24 @@ test.describe('play-fix r1: 挥剑出手与衔接', () => {
       { timeout: 5000 },
     );
     // 传到平台右沿之外 (平台 x 480–640, 顶 436): 空中, 但离地不到 80ms。
-    await page.evaluate(() => window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(660, 414));
-    await page.keyboard.down('KeyK');
-    await page.waitForTimeout(100);
-    await page.keyboard.up('KeyK');
+    // 传送与按键同一 evaluate 发出: 下一帧同时读到 JustDown 与传送前残留的
+    // blocked.down (scene.update 在物理步之前), 必定起跳。分开两步发时负载下
+    // 帧间隔可能超过 80ms 宽限, 按键边沿读到的那帧宽限已过期, 会误判不起跳。
+    // 注意: Phaser 3.90 按 event.keyCode 认键, 而 KeyboardEvent 构造参数里的
+    // keyCode 会被浏览器忽略 (恒为 0), 必须用 defineProperty 补上, 否则按键
+    // 根本到不了游戏。
+    await page.evaluate(() => {
+      const game = window.__SIDEVIEW_DEBUG__!;
+      game.teleportPlayer?.(660, 414);
+      const down = new KeyboardEvent('keydown', { bubbles: true, key: 'k', code: 'KeyK' });
+      Object.defineProperty(down, 'keyCode', { value: 75 });
+      window.dispatchEvent(down);
+      setTimeout(() => {
+        const up = new KeyboardEvent('keyup', { bubbles: true, key: 'k', code: 'KeyK' });
+        Object.defineProperty(up, 'keyCode', { value: 75 });
+        window.dispatchEvent(up);
+      }, 100);
+    });
     await page.waitForFunction(
       () => (window.__SIDEVIEW_DEBUG__?.getState().y ?? 500) < 399,
       undefined,
@@ -207,10 +221,28 @@ test.describe('play-fix r1: 挥剑出手与衔接', () => {
       { timeout: 5000 },
     );
     await page.evaluate(() => window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(660, 414));
-    // 等 150ms: 正在下落途中 (约 16px, 未落地)、宽限早已过期, 再按跳不应起跳。
-    await page.waitForTimeout(150);
+    // 等游戏内状态下落到 y>=435 再按跳: 从平台顶 (y=414) 落 21px 约需 173ms 游戏内
+    // 时间, 远超 80ms 离地宽限 (即使传送后首帧 stale 的 blocked.down 把宽限起
+    // 点后移一帧、约 50ms 游戏内, 也已过期), 且离地还剩 43px、约 150ms 游戏内
+    // 时间才落地, 按键边沿读到的那帧仍在空中。用游戏内 y 而不用墙钟等 150ms——
+    // 负载下帧变慢、游戏内时间 (每帧 dt 钳制 50ms) 走得比墙钟慢, 墙钟等待会在
+    // 宽限过期前或落地后两个方向上都误判。
+    await page.waitForFunction(
+      () => (window.__SIDEVIEW_DEBUG__?.getState().y ?? 0) >= 435,
+      undefined,
+      { timeout: 5000 },
+    );
     await pressKey(page, 'KeyK');
-    await page.waitForTimeout(250);
+    // 等落定或起跳二选一再断言: 未起跳则 y 回到地面 (>=470), 起跳则 y 跌破 440。
+    // 不用墙钟等 250ms, 同上, 负载下落地会慢。
+    await page.waitForFunction(
+      () => {
+        const y = window.__SIDEVIEW_DEBUG__?.getState().y ?? 0;
+        return y >= 470 || y < 440;
+      },
+      undefined,
+      { timeout: 5000 },
+    );
     const s = await getState(page);
     expect(s.y).toBeGreaterThanOrEqual(470);
   });
