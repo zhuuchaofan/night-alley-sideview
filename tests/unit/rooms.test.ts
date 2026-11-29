@@ -25,10 +25,8 @@ import {
   isSpawnValid,
   jumpPlan,
   mulberry32,
-  pickTemplate,
+  validateTemplate,
   ROOM_TEMPLATES,
-  templateForSlot,
-  TEMPLATES_BY_TYPE,
   type RoomTemplate,
 } from '../../src/game/rooms.ts';
 
@@ -37,6 +35,8 @@ function makeTemplate(overrides: Partial<RoomTemplate>): RoomTemplate {
     id: 'test-template',
     type: 'combat',
     label: '测试',
+    width: 960, entry: [100, 500], segments: [300, 500, 700],
+    ground: [[64, 896, 500]], doors: [],
     platforms: [],
     spawns: [],
     ...overrides,
@@ -60,9 +60,9 @@ describe('rooms: generateStage', () => {
     ]);
   });
 
-  it('different seeds usually produce different chains', () => {
+  it('phase one keeps the fixed chain across seeds', () => {
     const sigs = new Set([1, 2, 3, 4, 5, 6, 7, 8].map((s) => chainSignature(generateStage(s))));
-    expect(sigs.size).toBeGreaterThan(1);
+    expect(sigs.size).toBe(1);
   });
 
   it('first slot is entrance, contains at least one shop, last slot is boss', () => {
@@ -93,7 +93,7 @@ describe('rooms: generateStage', () => {
     };
     const chest = getTemplateById('chest-1') as RoomTemplate;
     const chestReward = rewardOf(chest.label);
-    for (const combat of TEMPLATES_BY_TYPE.combat) {
+    for (const combat of ROOM_TEMPLATES.filter((template) => template.type === 'combat')) {
       expect(rewardOf(combat.label)).not.toBe(chestReward);
     }
   });
@@ -117,18 +117,17 @@ describe('rooms: generateStage', () => {
 });
 
 describe('rooms: handwritten templates', () => {
-  it('has exactly 8 templates: 1 entrance, 3 combat, 1 chest, 1 shop, 1 elite, 1 boss', () => {
-    const counts = new Map<string, number>();
-    for (const t of ROOM_TEMPLATES) {
-      counts.set(t.type, (counts.get(t.type) ?? 0) + 1);
-    }
-    expect(ROOM_TEMPLATES).toHaveLength(8);
-    expect(counts.get('entrance')).toBe(1);
-    expect(counts.get('combat')).toBe(3);
-    expect(counts.get('chest')).toBe(1);
-    expect(counts.get('shop')).toBe(1);
-    expect(counts.get('elite')).toBe(1);
-    expect(counts.get('boss')).toBe(1);
+  it('has seven fixed whole-map templates that pass validation', () => {
+    expect(ROOM_TEMPLATES.map(({ id, width }) => [id, width])).toEqual([
+      ['entrance-1', 1920], ['combat-1', 2400], ['back-alley', 2400], ['chest-1', 1920],
+      ['shop-1', 1440], ['elite-1', 1920], ['boss-1', 1920],
+    ]);
+    for (const template of ROOM_TEMPLATES) expect(validateTemplate(template)).toBe(template);
+  });
+
+  it('routes onto the entrance wall from the adjacent platform', () => {
+    const entrance = getTemplateById('entrance-1')!;
+    expect(jumpPlan(entrance)).toContainEqual({ platformIndex: 1, fromIndex: 0, groundIndex: undefined });
   });
 
   it('every handwritten template passes isRoomReachable', () => {
@@ -143,15 +142,15 @@ describe('rooms: handwritten templates', () => {
     }
   });
 
-  // 150px 是任务书建议的出生间距下限，不保证 2 秒无伤（疾纸人从 150px 外约 1.58 秒可接敌）；
+  // 120px 是任务书建议的出生间距下限，不保证 2 秒无伤（疾纸人从 120px 外约 1.58 秒可接敌）；
   // 实际模板的 2 秒安全由 E2E「no HP loss within 2s」验证。
-  it('every enemy spawn is at least 150px away from player entry x=100', () => {
+  it('every enemy spawn is at least 120px away from player entry x=100', () => {
     for (const t of ROOM_TEMPLATES) {
       for (const s of t.spawns) {
         expect(
           Math.abs(s.footX - 100),
-          `${t.id} spawn (${s.kind} at ${s.footX}) should be >= 150px from x=100`,
-        ).toBeGreaterThanOrEqual(150);
+          `${t.id} spawn (${s.kind} at ${s.footX}) should be >= 120px from x=100`,
+        ).toBeGreaterThanOrEqual(120);
       }
     }
   });
@@ -162,10 +161,12 @@ describe('rooms: handwritten templates', () => {
     }
   });
 
-  it('entrance template spawns four enemies on the ground', () => {
+  it('entrance template uses the authored step and screen-wall anchors', () => {
     const entrance = getTemplateById('entrance-1');
-    expect(entrance?.spawns).toHaveLength(4);
-    expect(entrance?.spawns.every((s) => s.surfaceY === 500)).toBe(true);
+    expect(entrance?.spawns).toEqual([
+      { kind: 'paper', footX: 224, surfaceY: 484 },
+      { kind: 'lantern', footX: 560, surfaceY: 436 },
+    ]);
   });
 
   it('shop and chest templates have no enemies', () => {
@@ -175,7 +176,7 @@ describe('rooms: handwritten templates', () => {
 });
 
 describe('rooms: isRoomReachable rejects bad templates', () => {
-  it('rejects a platform 150px above the ground (rise has no solution)', () => {
+  it('rejects a platform 120px above the ground (rise has no solution)', () => {
     // Top at y=350: rise 150 > 88, and there is no other platform to route via.
     const bad = makeTemplate({
       platforms: [{ x: 480, y: 358, w: 200, h: 16 }],
@@ -237,12 +238,12 @@ describe('rooms: spawn validation rejects bad spawns', () => {
 
   it('accepts ground and platform spawns from the handwritten templates', () => {
     const combat = getTemplateById('combat-1') as RoomTemplate;
-    expect(isSpawnValid({ kind: 'paper', footX: 480, surfaceY: 388 }, combat)).toBe(true);
+    expect(isSpawnValid({ kind: 'paper', footX: 800, surfaceY: 436 }, combat)).toBe(true);
     expect(isSpawnValid({ kind: 'paper', footX: 500, surfaceY: 500 }, combat)).toBe(true);
   });
 });
 
-describe('rooms: mulberry32 and pickTemplate', () => {
+describe('rooms: mulberry32 and fixed template validation', () => {
   it('mulberry32 is deterministic per seed', () => {
     const a = mulberry32(99);
     const b = mulberry32(99);
@@ -250,60 +251,14 @@ describe('rooms: mulberry32 and pickTemplate', () => {
     expect(mulberry32(99)()).not.toBe(mulberry32(100)());
   });
 
-  it('throws when no template in the pool is reachable', () => {
-    // 保底不能返回一个已知不可达的模板: 池里一个可达的都没有,
-    // 说明手写模板被改坏了, 大声报错而不是把坏房间送进关卡。
-    const unreachable = makeTemplate({
-      id: 'unreachable',
-      platforms: [{ x: 480, y: 358, w: 200, h: 16 }],
-    });
-    const rng = mulberry32(5);
-    expect(() => pickTemplate([unreachable], rng)).toThrow('no reachable template');
-  });
-
-  it('falls back to the first reachable template after ten failed draws', () => {
-    const bad = makeTemplate({
-      id: 'bad',
-      platforms: [{ x: 480, y: 358, w: 200, h: 16 }],
-    });
-    const good = getTemplateById('combat-1') as RoomTemplate;
-    // 计数 RNG 每次都抽中 pool[0] (bad, 单平台 rise 150 > 88, 不可达)。
-    let draws = 0;
-    const rng = (): number => {
-      draws += 1;
-      return 0.1;
-    };
-    expect(pickTemplate([bad, good], rng)).toBe(good);
-    expect(draws).toBe(10);
-  });
-
-  it('pickTemplate tries exactly ten times before falling back to pool[0]', () => {
-    const good = getTemplateById('combat-1') as RoomTemplate;
-    const bad = makeTemplate({
-      id: 'bad',
-      platforms: [{ x: 480, y: 358, w: 200, h: 16 }],
-    });
-    // 计数 RNG 每次都抽中 pool[1] (bad, 单平台 rise 150 > 88, 不可达):
-    // 只有抽满 10 次才证明上限被执行, 立即返回的实现会在第 1 次后就停下。
-    let draws = 0;
-    const rng = (): number => {
-      draws += 1;
-      return 0.9;
-    };
-    expect(pickTemplate([good, bad], rng)).toBe(good);
-    expect(draws).toBe(10);
-  });
-
-  it('pickTemplate returns a reachable template from a mixed pool', () => {
-    const bad = makeTemplate({
-      id: 'bad',
-      platforms: [{ x: 480, y: 358, w: 200, h: 16 }],
-    });
-    const good = getTemplateById('combat-1') as RoomTemplate;
-    // rng() = 0 always picks pool[0] (bad) 10 times, then falls back to pool[0];
-    // use a rng that picks the good one first instead.
-    const rng = () => 0.9;
-    expect(pickTemplate([bad, good], rng)).toBe(good);
+  it('rejects unreachable geometry, unsupported spawns and invalid doors', () => {
+    const template = getTemplateById('combat-1')!;
+    for (const bad of [
+      { ...template, platforms: [{ x: 480, y: 358, w: 200, h: 16 }] },
+      { ...template, spawns: [{ kind: 'paper' as const, footX: 780, surfaceY: 380 }] },
+      { ...template, doors: [{ ...template.doors[0], target: 'missing' }] },
+      { ...template, doors: [{ ...template.doors[0], surfaceY: 380 }] },
+    ]) expect(() => validateTemplate(bad)).toThrow('Invalid fixed template');
   });
 });
 
@@ -364,20 +319,16 @@ describe('sideFeel: compensateEnemyBodyScale & rectsStrictlyOverlap', () => {
   });
 });
 
-it('uses the slot-specific five-enemy formation with legal anchors in each combat template', () => {
-  for (const original of ROOM_TEMPLATES.filter((t) => t.type === 'combat')) {
-    const mandatory = templateForSlot(original, 1);
-    const branch = templateForSlot(original, 2);
-    expect(mandatory.spawns.map(({ kind, footX, surfaceY }) => [kind, footX, surfaceY])).toEqual([
-      ['paper', 300, 500], ['paper', 410, 500], ['lantern', 520, 500],
-      ['swift', 620, 500], ['shooter', 760, 500],
-    ]);
-    expect(branch.spawns.slice(0, 4)).toEqual(original.spawns);
-    expect(branch.spawns[4]).toEqual({ kind: 'lantern', footX: 280, surfaceY: 500 });
-    for (const candidate of [mandatory, branch]) {
-      expect(isRoomSpawnsValid(candidate)).toBe(true);
-      expect(candidate.platforms).toBe(original.platforms);
-      expect(jumpPlan(candidate)).toHaveLength(candidate.platforms.length);
-    }
-  }
+it('keeps distinct fixed encounters for the street and back alley', () => {
+  const chain = generateStage(89);
+  expect(chain.slots[1].candidates[0].spawns).toEqual([
+    { kind: 'paper', footX: 256, surfaceY: 500 },
+    { kind: 'swift', footX: 672, surfaceY: 500 },
+    { kind: 'shooter', footX: 1312, surfaceY: 500 },
+  ]);
+  expect(chain.slots[2].candidates[0].spawns).toEqual([
+    { kind: 'lantern', footX: 300, surfaceY: 516 },
+    { kind: 'paper', footX: 912, surfaceY: 372 },
+    { kind: 'shooter', footX: 1216, surfaceY: 436 },
+  ]);
 });

@@ -1,13 +1,4 @@
-/**
- * S2 切片 (a): 房间拼接 — 槽位模型、7 个手写模板、种子生成器、可达性校验。
- *
- * 设计唯一权威: ~/workspace/night-alley/s2-design/design-rooms.md (v3)。
- * 纯函数模块, 不碰 Phaser, 可单测。
- *
- * 跳跃物理 (balance.ts, 不改): 重力 1400, 跳速 -520, 移速 160,
- * 最大跳高 520^2/(2*1400) ≈ 96.6px。玩家身体盒 28x48 (半宽 14px)。
- */
-import { ARENA_WIDTH, type EnemyKind, SIDE_GROUND_Y, SIDE_WALL_WIDTH } from './balance.ts';
+import { ARENA_WIDTH, type EnemyKind, SIDE_WALL_WIDTH } from './balance.ts';
 
 export type RoomType = 'entrance' | 'combat' | 'shop' | 'elite' | 'chest' | 'boss';
 
@@ -17,6 +8,7 @@ export interface PlatformDef {
   y: number;
   w: number;
   h: number;
+  solid?: boolean;
 }
 
 /** 生成点: 脚底锚点。转换: sprite.x = footX, sprite.y = surfaceY - 22 * scale (身体盒底 = surfaceY)。 */
@@ -29,17 +21,22 @@ export interface SpawnDef {
 export interface RoomTemplate {
   id: string;
   type: RoomType;
-  /** 门上显示的奖励, 不标房间地形, 如「宝箱 · 铜钱」。 */
+  /** 地点名，用于 HUD 与结算。 */
   label: string;
+  width: number;
+  entry: [number, number];
+  ground: [left: number, right: number, top: number][];
+  segments: [number, number, number];
+  doors: { x: number; surfaceY: number; target: string; label: string }[];
   platforms: PlatformDef[];
   spawns: SpawnDef[];
-  /** 宝箱房固定铜钱 (切片 (a) 只记数据, 不生成拾取; 见设计 §1)。 */
+  /** 地图固定铜钱的拾取锚点。 */
   coins?: { x: number; y: number; n: number }[];
 }
 
 export type StageSlot =
-  | { kind: 'fixed'; type: RoomType }
-  | { kind: 'choice'; options: [RoomType, RoomType] };
+  | { kind: 'fixed'; id: string; type: RoomType }
+  | { kind: 'choice'; ids: [string, string]; options: [RoomType, RoomType] };
 
 /**
  * chosen: 固定槽初始化为 0; 分支槽初始化为 null (未选), 合法值为 0 | 1。
@@ -66,15 +63,6 @@ interface Surface {
   fullMaxX: number;
 }
 
-/** 地面: 顶面 y=500, 可站区间为墙内缩 14px 后的 [78, 882]。 */
-const GROUND_SURFACE: Surface = {
-  top: SIDE_GROUND_Y,
-  minX: SIDE_WALL_WIDTH + 14,
-  maxX: ARENA_WIDTH - SIDE_WALL_WIDTH - 14,
-  fullMinX: SIDE_WALL_WIDTH,
-  fullMaxX: ARENA_WIDTH - SIDE_WALL_WIDTH,
-};
-
 /** 跳跃常量 (与 balance.ts 一致, 校验用)。 */
 const JUMP_VELOCITY = 520;
 const MOVE_SPEED = 160;
@@ -94,7 +82,9 @@ function platformSurface(p: PlatformDef): Surface {
 }
 
 function roomSurfaces(t: RoomTemplate): Surface[] {
-  return [GROUND_SURFACE, ...t.platforms.map(platformSurface)];
+  return [...t.platforms.map(platformSurface), ...t.ground.map(([left, right, top]) =>
+    platformSurface({ x: (left + right) / 2, y: top, w: right - left, h: 0 }),
+  )];
 }
 
 /** 两个可站区间的水平间隔 (重叠时为 0)。 */
@@ -146,65 +136,41 @@ export function canJumpBetween(a: Surface, b: Surface, all: Surface[]): boolean 
  * 数值举例: rise=88 时允许水平 ≈65px; rise=40 时 ≈89px; 同高时 ≈101px。
  */
 export function isRoomReachable(t: RoomTemplate): boolean {
-  const surfaces = roomSurfaces(t);
-  for (let i = 1; i < surfaces.length; i += 1) {
-    if (surfaces[i].minX >= surfaces[i].maxX) {
-      return false;
-    }
-  }
-  const visited = new Set<number>([0]);
-  const queue = [0];
-  while (queue.length > 0) {
-    const cur = queue.shift() as number;
-    for (let i = 1; i < surfaces.length; i += 1) {
-      if (visited.has(i)) {
-        continue;
-      }
-      if (canJumpBetween(surfaces[cur], surfaces[i], surfaces)) {
-        visited.add(i);
-        queue.push(i);
-      }
-    }
-  }
-  return visited.size === surfaces.length;
+  return t.platforms.every((p) => p.w > 28) && jumpPlan(t).length === t.platforms.length;
 }
 
-/**
- * BFS 跳跃计划: 每个平台的起跳面 (null = 地面), 按平台序号返回。
- * E2E Arcade 走跳验收用: 按此计划逐个平台实机跳一遍。
- */
 export interface JumpStep {
   platformIndex: number;
-  /** 起跳平台序号; null 表示从地面起跳。 */
   fromIndex: number | null;
+  groundIndex?: number;
 }
 
 export function jumpPlan(t: RoomTemplate): JumpStep[] {
   const surfaces = roomSurfaces(t);
-  const parent = new Map<number, number>();
-  parent.set(0, -1);
-  const queue = [0];
-  while (queue.length > 0) {
-    const cur = queue.shift() as number;
-    for (let i = 1; i < surfaces.length; i += 1) {
-      if (parent.has(i)) {
-        continue;
-      }
-      if (canJumpBetween(surfaces[cur], surfaces[i], surfaces)) {
-        parent.set(i, cur);
-        queue.push(i);
-      }
+  const count = t.platforms.length;
+  const ground = surfaces.slice(count);
+  const steps = new Map<number, JumpStep>();
+  const queue = ground.map((_, i) => count + i);
+  for (const from of queue) {
+    for (let i = 0; i < count; i += 1) {
+      if (i === from || steps.has(i)) continue;
+      // Only interceptors between the nearest takeoff and landing edges matter.
+      const a = surfaces[from];
+      const b = surfaces[i];
+      const target = t.platforms[i];
+      if (from >= count && target.solid && target.y + target.h / 2 >= a.top &&
+          intervalGap(a, b) === 0) continue;
+      const min = Math.min(a.maxX, b.maxX);
+      const max = Math.max(a.minX, b.minX);
+      const obstacles = t.ground.length === 1 ? surfaces : surfaces.filter((surface) =>
+        surface === a || surface === b || surface.fullMinX < Math.max(max, min + 1) &&
+        surface.fullMaxX > min);
+      if (!canJumpBetween(a, b, obstacles)) continue;
+      steps.set(i, { platformIndex: i, fromIndex: from < count ? from : null, groundIndex: from < count ? undefined : from - count });
+      queue.push(i);
     }
   }
-  const steps: JumpStep[] = [];
-  for (let i = 1; i < surfaces.length; i += 1) {
-    const from = parent.get(i);
-    if (from === undefined) {
-      continue;
-    }
-    steps.push({ platformIndex: i - 1, fromIndex: from === 0 ? null : from - 1 });
-  }
-  return steps;
+  return [...steps.values()];
 }
 
 /** 生成点校验: footX 落在某支撑面可站区间内, surfaceY 等于该面顶面 (误差 ≤2px)。 */
@@ -223,144 +189,80 @@ export function isRoomSpawnsValid(t: RoomTemplate): boolean {
   return t.spawns.every((s) => isSpawnValid(s, t));
 }
 
-// ---------------------------------------------------------------------------
-// 7 个手写模板 (切片 (a); Boss 模板由 (b) 补第 8 个)。
-// 每个类型池的第 1 个模板是该类型的保底模板 (手写、可达性校验通过)。
-// 平台布局均按 §2 边公式手算过, 单测 + Arcade 走跳验收双保险。
-// ---------------------------------------------------------------------------
+export const STAGE_VERSION = 2;
+
+const platform = (left: number, right: number, top: number): PlatformDef =>
+  ({ x: (left + right) / 2, y: top + 8, w: right - left, h: 16 });
+const spawn = (kind: EnemyKind, footX: number, surfaceY = 500): SpawnDef =>
+  ({ kind, footX, surfaceY });
+
+function street(
+  id: string, type: RoomType, label: string, width: number,
+  segments: RoomTemplate['segments'], heights: RoomTemplate['ground'],
+  platforms: PlatformDef[], spawns: SpawnDef[],
+  exits: [target: string, label: string, surfaceY?: number][],
+  coins?: RoomTemplate['coins'],
+): RoomTemplate {
+  const ground: RoomTemplate['ground'] = [];
+  let x = SIDE_WALL_WIDTH;
+  for (const [left, right, top] of heights) {
+    if (x < left) ground.push([x, left, 500]);
+    ground.push([left, right, top]);
+    x = right;
+  }
+  ground.push([x, width - SIDE_WALL_WIDTH, 500]);
+  return {
+    id, type, label, width, entry: [100, 500], segments, ground, platforms, spawns, coins,
+    doors: exits.map(([target, label, surfaceY = 500]) => ({ x: width - 128, surfaceY, target, label })),
+  };
+}
 
 export const ROOM_TEMPLATES: RoomTemplate[] = [
-  {
-    id: 'entrance-1',
-    type: 'entrance',
-    label: '入口 · 夜巷',
-    platforms: [
-      { x: 280, y: 440, w: 220, h: 16 },
-      { x: 520, y: 372, w: 220, h: 16 },
-    ],
-    spawns: [
-      { kind: 'paper', footX: 350, surfaceY: 500 },
-      { kind: 'paper', footX: 650, surfaceY: 500 },
-      { kind: 'paper', footX: 800, surfaceY: 500 },
-      { kind: 'lantern', footX: 720, surfaceY: 500 },
-    ],
-  },
-  {
-    id: 'combat-1',
-    type: 'combat',
-    label: '战斗 · 掉落',
-    platforms: [
-      { x: 250, y: 452, w: 200, h: 16 },
-      { x: 480, y: 396, w: 200, h: 16 },
-      { x: 720, y: 340, w: 180, h: 16 },
-    ],
-    spawns: [
-      { kind: 'paper', footX: 500, surfaceY: 500 },
-      { kind: 'lantern', footX: 620, surfaceY: 500 },
-      { kind: 'swift', footX: 760, surfaceY: 500 },
-      { kind: 'shooter', footX: 480, surfaceY: 388 },
-    ],
-  },
-  {
-    id: 'combat-2',
-    type: 'combat',
-    label: '战斗 · 心魔',
-    platforms: [
-      { x: 300, y: 436, w: 260, h: 16 },
-      { x: 600, y: 436, w: 260, h: 16 },
-      { x: 480, y: 352, w: 200, h: 16 },
-    ],
-    spawns: [
-      { kind: 'paper', footX: 420, surfaceY: 500 },
-      { kind: 'swift', footX: 700, surfaceY: 500 },
-      { kind: 'lantern', footX: 300, surfaceY: 428 },
-      { kind: 'shooter', footX: 480, surfaceY: 344 },
-    ],
-  },
-  {
-    id: 'combat-3',
-    type: 'combat',
-    label: '战斗 · 夜巡',
-    platforms: [
-      // P1 左缘须避开玩家入口 x=100: 旧布局 [100,340] 会让 P2 刷的怪掉到 P1 上、
-      // 走到玩家头顶 (盒底 452) 停住——地面挥剑 hitbox 顶为 453, 差 1px 永远打不到,
-      // 房间站桩清不掉。右移至 [160,400] 后怪在 x<146 处掉下 P1、落回地面。
-      { x: 280, y: 460, w: 240, h: 16 },
-      { x: 480, y: 400, w: 220, h: 16 },
-      { x: 720, y: 344, w: 200, h: 16 },
-    ],
-    spawns: [
-      { kind: 'lantern', footX: 430, surfaceY: 500 },
-      { kind: 'swift', footX: 620, surfaceY: 500 },
-      { kind: 'shooter', footX: 800, surfaceY: 500 },
-      { kind: 'paper', footX: 480, surfaceY: 392 },
-    ],
-  },
-  {
-    id: 'chest-1',
-    type: 'chest',
-    label: '宝箱 · 铜钱',
-    platforms: [
-      { x: 300, y: 444, w: 240, h: 16 },
-      { x: 560, y: 380, w: 240, h: 16 },
-    ],
-    spawns: [],
-    coins: [{ x: 480, y: 470, n: 6 }],
-  },
-  {
-    id: 'shop-1',
-    type: 'shop',
-    label: '商店 · 买药',
-    platforms: [
-      { x: 320, y: 448, w: 220, h: 16 },
-      { x: 580, y: 384, w: 220, h: 16 },
-    ],
-    spawns: [],
-  },
-  {
-    id: 'elite-1',
-    type: 'elite',
-    label: '精英 · 强敌',
-    platforms: [
-      { x: 260, y: 448, w: 220, h: 16 },
-      { x: 500, y: 384, w: 220, h: 16 },
-      { x: 740, y: 324, w: 200, h: 16 },
-    ],
-    spawns: [
-      { kind: 'elite', footX: 620, surfaceY: 500 },
-      { kind: 'lantern', footX: 400, surfaceY: 500 },
-    ],
-  },
-  {
-    id: 'boss-1',
-    type: 'boss',
-    label: '头目 · 大心魔',
-    platforms: [
-      { x: 260, y: 444, w: 200, h: 16 },
-      { x: 700, y: 444, w: 200, h: 16 },
-      { x: 480, y: 376, w: 220, h: 16 },
-    ],
-    spawns: [
-      { kind: 'boss', footX: 830, surfaceY: 500 },
-    ],
-  },
+  street('entrance-1', 'entrance', '巷口', 1920, [384, 960, 1344],
+    [[160, 256, 484], [1344, 1472, 516]],
+    [platform(384, 480, 468), { x: 544, y: 468, w: 128, h: 64, solid: true }, platform(608, 768, 404), platform(816, 960, 436)],
+    [spawn('paper', 224, 484), spawn('lantern', 560, 436)], [['combat-1', '继续前进']]),
+  street('combat-1', 'combat', '杂货巷', 2400, [448, 1504, 1760], [[352, 416, 516]],
+    [platform(704, 864, 436), platform(896, 1088, 372), platform(1120, 1472, 436), platform(1920, 2320, 436)],
+    [spawn('paper', 256), spawn('swift', 672), spawn('shooter', 1312)],
+    [['back-alley', '后巷', 436], ['chest-1', '金箱']]),
+  street('back-alley', 'combat', '后巷', 2400, [448, 1536, 1856], [[160, 224, 484], [224, 352, 516]],
+    [platform(640, 800, 436), platform(832, 1024, 372), platform(1088, 1280, 436)],
+    [spawn('lantern', 300, 516), spawn('paper', 912, 372), spawn('shooter', 1216, 436)],
+    [['shop-1', '继续前进']], [{ x: 1680, y: 470, n: 4 }]),
+  street('chest-1', 'chest', '金箱', 1920, [384, 960, 1344], [[224, 1216, 516]],
+    [platform(448, 576, 436), platform(608, 800, 372)], [], [['shop-1', '继续前进']],
+    [{ x: 720, y: 354, n: 6 }, { x: 1424, y: 470, n: 3 }]),
+  street('shop-1', 'shop', '药铺', 1440, [288, 736, 1120], [[160, 224, 484], [1120, 1184, 516]],
+    [platform(384, 512, 436), platform(544, 704, 404)], [], [['elite-1', '继续前进']]),
+  street('elite-1', 'elite', '魔面坛', 1920, [448, 800, 960], [[160, 224, 484], [1600, 1664, 484]],
+    [platform(480, 640, 436), platform(1088, 1216, 436), platform(1376, 1504, 436)],
+    [spawn('lantern', 320), spawn('elite', 1296)], [['boss-1', '继续前进']]),
+  street('boss-1', 'boss', '祠堂', 1920, [384, 832, 960], [[160, 224, 484]],
+    [platform(1088, 1216, 436), platform(1472, 1600, 436)], [spawn('boss', 1496)], []),
 ];
 
-/** 每种房型的模板池; 每池第 1 个是该类型的保底模板 (手写、可达性校验通过)。 */
-export const TEMPLATES_BY_TYPE: Record<RoomType, RoomTemplate[]> = {
-  entrance: ROOM_TEMPLATES.filter((t) => t.type === 'entrance'),
-  combat: ROOM_TEMPLATES.filter((t) => t.type === 'combat'),
-  shop: ROOM_TEMPLATES.filter((t) => t.type === 'shop'),
-  elite: ROOM_TEMPLATES.filter((t) => t.type === 'elite'),
-  chest: ROOM_TEMPLATES.filter((t) => t.type === 'chest'),
-  boss: ROOM_TEMPLATES.filter((t) => t.type === 'boss'),
-};
+export function validateTemplate(template: RoomTemplate): RoomTemplate {
+  const { id, width, entry, ground, platforms, doors } = template;
+  const surfaces = roomSurfaces(template);
+  if (width < ARENA_WIDTH || ground[0]?.[0] !== SIDE_WALL_WIDTH ||
+      ground.at(-1)?.[1] !== width - SIDE_WALL_WIDTH ||
+      ground.some(([left, right, top], index) => right <= left || top < 484 || top > 516 ||
+        index > 0 && ground[index - 1][1] !== left) ||
+      platforms.some(({ x, w, h }) => x - w / 2 < SIDE_WALL_WIDTH || x + w / 2 > width - SIDE_WALL_WIDTH || h <= 0) ||
+      !isRoomReachable(template) || !isRoomSpawnsValid(template) ||
+      !isSpawnValid(spawn('paper', ...entry), template) ||
+      doors.some(({ x, surfaceY, target }) => !getTemplateById(target) ||
+        !surfaces.some((s) => s.top === surfaceY && s.fullMinX <= x - 128 && s.maxX >= x + 28))) {
+    throw new Error(`Invalid fixed template: ${id}`);
+  }
+  return template;
+}
 
 export function getTemplateById(id: string): RoomTemplate | undefined {
   return ROOM_TEMPLATES.find((t) => t.id === id);
 }
 
-/** 槽位当前选定的模板 (分支槽未选时取候选第 1 个, 仅作预览; 场景只在提交后进房)。 */
 export function resolveTemplate(slot: SlotInstance): RoomTemplate {
   return slot.candidates[slot.chosen ?? 0];
 }
@@ -376,100 +278,31 @@ export function mulberry32(seed: number): () => number {
   };
 }
 
-/**
- * 从池里抽一个可达模板; 抽 10 次仍未通过可达性校验时用池里第一个可达的
- * 模板作保底 (通常就是池首项, 即约定的保底模板); 池里一个可达的都没有,
- * 说明手写模板被改坏了, 直接报错而不是把坏房间送进关卡。
- */
-export function pickTemplate(pool: RoomTemplate[], rng: () => number): RoomTemplate {
-  if (pool.length === 0) {
-    throw new Error('pickTemplate: empty pool');
-  }
-  for (let attempt = 0; attempt < 10; attempt += 1) {
-    const candidate = pool[Math.floor(rng() * pool.length)];
-    if (isRoomReachable(candidate)) {
-      return candidate;
-    }
-  }
-  const fallback = pool.find((t) => isRoomReachable(t));
-  if (!fallback) {
-    throw new Error('pickTemplate: no reachable template in pool');
-  }
-  return fallback;
-}
-
-/**
- * 骨架 (切片 (b), 6 间): 入口 → 战斗 → 分支(战斗|宝箱) → 商店 → 精英 → Boss。
- * 商店是精英前的固定格, Boss 击杀即清关结算。
- */
 export const STAGE_SKELETON: StageSlot[] = [
-  { kind: 'fixed', type: 'entrance' },
-  { kind: 'fixed', type: 'combat' },
-  { kind: 'choice', options: ['combat', 'chest'] },
-  { kind: 'fixed', type: 'shop' },
-  { kind: 'fixed', type: 'elite' },
-  { kind: 'fixed', type: 'boss' },
+  { kind: 'fixed', id: 'entrance-1', type: 'entrance' },
+  { kind: 'fixed', id: 'combat-1', type: 'combat' },
+  { kind: 'choice', ids: ['back-alley', 'chest-1'], options: ['combat', 'chest'] },
+  { kind: 'fixed', id: 'shop-1', type: 'shop' },
+  { kind: 'fixed', id: 'elite-1', type: 'elite' },
+  { kind: 'fixed', id: 'boss-1', type: 'boss' },
 ];
 
-/**
- * 开局按种子生成整条链: 每个槽位抽好候选模板 (choice 槽抽两个),
- * 选门时提交该槽位的 chosen, 不重抽、不重 roll。
- */
 export function generateStage(seed: number): StageChain {
-  const rng = mulberry32(seed);
-  const slots: SlotInstance[] = STAGE_SKELETON.map((slot, index) => {
-    const pick = (type: RoomType) => templateForSlot(pickTemplate(TEMPLATES_BY_TYPE[type], rng), index);
-    if (slot.kind === 'fixed') {
-      return {
-        slot,
-        candidates: [pick(slot.type)],
-        chosen: 0 as number | null,
-      };
-    }
+  const slots = STAGE_SKELETON.map((slot) => {
+    const ids = slot.kind === 'choice' ? slot.ids : [slot.id];
     return {
       slot,
-      candidates: [
-        pick(slot.options[0]),
-        pick(slot.options[1]),
-      ],
-      chosen: null as number | null,
+      candidates: ids.map((id) => validateTemplate(getTemplateById(id)!)),
+      chosen: slot.kind === 'choice' ? null : 0,
     };
   });
-  return { seed, slots };
+  return { seed: seed >>> 0, slots };
 }
 
-/**
- * 链签名: 槽位类型 + 候选模板 id + chosen, 供 E2E 跨局比较
- * (同一种子链相同、重试链相同、分支 chosen 恢复为 null)。
- */
 export function chainSignature(chain: StageChain): string {
-  return chain.slots
-    .map((s) => {
-      const kind =
-        s.slot.kind === 'fixed' ? s.slot.type : `choice(${s.slot.options.join('|')})`;
-      const cands = s.candidates.map((c) => c.id).join('/');
-      const chosen = s.chosen === null ? 'null' : String(s.chosen);
-      return `${kind}:${cands}:${chosen}`;
-    })
-    .join('|');
-}
-
-/** Combat templates share platforms and seed selection across the two slots. */
-export function templateForSlot(template: RoomTemplate, index: number): RoomTemplate {
-  if (template.type !== 'combat') return template;
-  const spawns: SpawnDef[] = index === 1 ? [
-    { kind: 'paper', footX: 300, surfaceY: SIDE_GROUND_Y },
-    { kind: 'paper', footX: 410, surfaceY: SIDE_GROUND_Y },
-    { kind: 'lantern', footX: 520, surfaceY: SIDE_GROUND_Y },
-    { kind: 'swift', footX: 620, surfaceY: SIDE_GROUND_Y },
-    { kind: 'shooter', footX: 760, surfaceY: SIDE_GROUND_Y },
-  ] : [...template.spawns, { kind: 'lantern', footX: 280, surfaceY: SIDE_GROUND_Y }];
-  return { ...template, spawns };
+  return chain.slots.map((slot) => `${slot.candidates.map(({ id }) => id).join('/')}:${slot.chosen}`).join('|');
 }
 
 export function roomName(template: RoomTemplate): string {
-  return {
-    entrance: '巷口', combat: '后巷', chest: '金箱',
-    shop: '药铺', elite: '魔面坛', boss: '祠堂',
-  }[template.type];
+  return template.label;
 }

@@ -6,6 +6,7 @@ import {
   clearStage,
   getState,
   startGame,
+  standAtDoor,
   waitForRoomIndex,
 } from './helpers.ts';
 
@@ -21,6 +22,18 @@ async function tapGamePoint(page: Page, gx: number, gy: number): Promise<void> {
     box.x + (gx / 960) * box.width,
     box.y + (gy / 540) * box.height,
   );
+}
+
+async function tapDoor(page: Page, choice: number): Promise<void> {
+  await standAtDoor(page, choice);
+  const state = await getState(page);
+  const door = state.doors[choice];
+  const target = page.getByRole('button', { name: door.label, exact: true });
+  await expect(target).toBeVisible();
+  const hit = await target.boundingBox();
+  expect(hit?.width).toBeGreaterThanOrEqual(44);
+  expect(hit?.height).toBeGreaterThanOrEqual(44);
+  await tapGamePoint(page, door.x - state.cameraX!, door.y);
 }
 
 /** 用 CDP 发一串触摸事件做摇杆拖动: 落指后分步移到目标点, 按住 holdMs 再松开。
@@ -85,12 +98,12 @@ test.describe('S2 (d): 触屏操作', () => {
     await startGame(page, 1001);
     await page.evaluate(() => {
       window.__SIDEVIEW_DEBUG__?.clearEnemies?.();
-      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(220, 478);
+      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(330, 478);
     });
     const pt = await stickPoint(page);
 
     const midRight = await dragJoystick(page, pt.x, pt.y, pt.x + 40, 500);
-    expect(midRight.x).toBeGreaterThan(250);
+    expect(midRight.x).toBeGreaterThan(360);
     // 松手后应停住: 两次相隔 300ms 的读数几乎不动 (CDP 投递本身占几帧,
     // 故不断言松手瞬间零位移, 只断言停稳后不再漂移)。
     await page.waitForTimeout(300);
@@ -99,9 +112,9 @@ test.describe('S2 (d): 触屏操作', () => {
     const stopped2 = await getState(page);
     expect(Math.abs(stopped2.x - stopped1.x)).toBeLessThanOrEqual(2);
 
-    await page.evaluate(() => window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(220, 478));
+    await page.evaluate(() => window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(330, 478));
     const midLeft = await dragJoystick(page, pt.x, pt.y, pt.x - 40, 500);
-    expect(midLeft.x).toBeLessThan(190);
+    expect(midLeft.x).toBeLessThan(300);
   });
 
   test('跳按钮离地', async ({ page }) => {
@@ -132,8 +145,8 @@ test.describe('S2 (d): 触屏操作', () => {
     await startGame(page, 1001);
     await page.evaluate(() => {
       window.__SIDEVIEW_DEBUG__?.clearEnemies?.();
-      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(220, 478);
-      window.__SIDEVIEW_DEBUG__?.placeTestEnemy?.('elite', 270, 500, true);
+      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(660, 478);
+      window.__SIDEVIEW_DEBUG__?.placeTestEnemy?.('elite', 710, 500, true);
     });
     const before = await getState(page);
     expect(before.enemyInfos?.[0].hp).toBe(48);
@@ -165,8 +178,8 @@ test.describe('S2 (d): 触屏操作', () => {
     await startGame(page, 1001);
     await page.evaluate(() => {
       window.__SIDEVIEW_DEBUG__?.clearEnemies?.();
-      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(220, 478);
-      window.__SIDEVIEW_DEBUG__?.placeTestEnemy?.('elite', 270, 500, true);
+      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(320, 478);
+      window.__SIDEVIEW_DEBUG__?.placeTestEnemy?.('elite', 370, 500, true);
     });
     expect((await getState(page)).form).toBe('sword');
 
@@ -192,7 +205,7 @@ test.describe('S2 (d): 触屏操作', () => {
       window.__SIDEVIEW_DEBUG__?.enterTemplate?.('shop-1');
       window.__SIDEVIEW_DEBUG__?.setHp(15);
       window.__SIDEVIEW_DEBUG__?.setCoins?.(24);
-      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(200, 478);
+      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(864, 478);
     });
     await expect(page.locator('#touch-btn-shop')).toBeVisible();
     await page.locator('#touch-btn-shop').tap();
@@ -257,13 +270,12 @@ test.describe('S2 (d): 触屏操作', () => {
     await clearCurrentRoom(page);
     const before = await getState(page);
     expect(before.doors.length).toBeGreaterThan(0);
-    const gx = before.doors.length === 2 ? 740 : 785;
-    await tapGamePoint(page, gx, 455);
+    await tapDoor(page, 0);
     await waitForRoomIndex(page, before.roomIndex + 1);
     expect((await getState(page)).roomIndex).toBe(before.roomIndex + 1);
   });
 
-  test('触屏点右门进右候选房 (与左门不同模板)', async ({ page }) => {
+  test('触屏上下两扇门各自进入对应支路', async ({ page }) => {
     test.setTimeout(120000);
     // 与 stage.spec.ts 的双门测试同一种子: 分支格预抽一战斗一宝箱两个候选,
     // 左门进候选 0、右门进候选 1; 触屏点右门必须提交 choice 1, 不能错进左门。
@@ -278,10 +290,10 @@ test.describe('S2 (d): 触屏操作', () => {
     await advanceRoom(page, 0);
     await clearCurrentRoom(page);
     await tapGamePoint(page, 252, 270);
-    await page.waitForFunction(() => window.__SIDEVIEW_DEBUG__?.getState().doors.length === 2);
+    await page.waitForFunction(() => !window.__SIDEVIEW_DEBUG__?.getState().curseMenuOpen);
     let state = await getState(page);
     expect(state.doors).toHaveLength(2);
-    await tapGamePoint(page, 740, 455);
+    await tapDoor(page, 0);
     await waitForRoomIndex(page, 2);
     state = await getState(page);
     expect(state.roomTemplateId).toBe(branch.candidates[0].id);
@@ -292,10 +304,10 @@ test.describe('S2 (d): 触屏操作', () => {
     await advanceRoom(page, 0);
     await clearCurrentRoom(page);
     await tapGamePoint(page, 252, 270);
-    await page.waitForFunction(() => window.__SIDEVIEW_DEBUG__?.getState().doors.length === 2);
+    await page.waitForFunction(() => !window.__SIDEVIEW_DEBUG__?.getState().curseMenuOpen);
     state = await getState(page);
     expect(state.doors).toHaveLength(2);
-    await tapGamePoint(page, 830, 455);
+    await tapDoor(page, 1);
     await waitForRoomIndex(page, 2);
     state = await getState(page);
     expect(state.roomType).toBe('chest');
@@ -421,8 +433,8 @@ test.describe('S2 (d): 触屏操作', () => {
     await startGame(page, 1001);
     await page.evaluate(() => {
       window.__SIDEVIEW_DEBUG__?.clearEnemies?.();
-      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(220, 478);
-      window.__SIDEVIEW_DEBUG__?.placeTestEnemy?.('elite', 360, 500, true);
+      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(660, 478);
+      window.__SIDEVIEW_DEBUG__?.placeTestEnemy?.('elite', 800, 500, true);
     });
     expect((await getState(page)).enemyInfos?.[0].hp).toBe(48);
     // 翻滚 0.3s: 滚中触屏按下攻击 (挂缓冲), 随即系统取消——滚完不得补刀。

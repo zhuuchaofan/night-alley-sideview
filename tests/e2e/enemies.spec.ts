@@ -489,7 +489,7 @@ test.describe('Night Alley S2 Slice (b): Contact, Separation & 6 Enemy Kinds', (
     // 4a. Phase 1 (Boss > 60 HP): single-bolt volleys only — no +3 jump in 4s.
     await page.evaluate(() => {
       window.__SIDEVIEW_DEBUG__?.setHp(30);
-      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(120, 478);
+      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(970, 478);
     });
     let phase1MaxStep = 0;
     let phase1SawBolt = false;
@@ -532,7 +532,7 @@ test.describe('Night Alley S2 Slice (b): Contact, Separation & 6 Enemy Kinds', (
     // 4c. Phase 2 (Boss ≤ 60 HP): one volley fires 3 bolts at once.
     await page.evaluate(() => {
       window.__SIDEVIEW_DEBUG__?.setHp(30);
-      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(120, 478);
+      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(970, 478);
     });
     let sawTripleVolley = false;
     let phase2PrevBolts = (await getState(page)).enemyBoltsAlive ?? 0;
@@ -645,7 +645,7 @@ test.describe('Night Alley S2 Slice (b): Contact, Separation & 6 Enemy Kinds', (
     let boltsBeforeKill = 0;
     for (let attempt = 0; attempt < 5; attempt += 1) {
       await page.evaluate(() => {
-        window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(120, 478);
+        window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(970, 478);
         window.__SIDEVIEW_DEBUG__?.setHp(30);
       });
       await page.waitForFunction(

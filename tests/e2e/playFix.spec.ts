@@ -92,8 +92,8 @@ test.describe('play-fix r1: 挥剑出手与衔接', () => {
     await startGame(page, 1001);
     await page.evaluate(() => {
       window.__SIDEVIEW_DEBUG__?.clearEnemies?.();
-      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(220, 478);
-      window.__SIDEVIEW_DEBUG__?.placeTestEnemy?.('elite', 360, 500, true);
+      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(660, 478);
+      window.__SIDEVIEW_DEBUG__?.placeTestEnemy?.('elite', 800, 500, true);
     });
     expect((await getState(page)).enemyInfos?.[0].hp).toBe(48);
     // 翻滚 0.3s (约 96px, 停在精英身前): 滚中短按 J (100ms 按住后松开),
@@ -116,8 +116,8 @@ test.describe('play-fix r1: 挥剑出手与衔接', () => {
     await startGame(page, 1001);
     await page.evaluate(() => {
       window.__SIDEVIEW_DEBUG__?.clearEnemies?.();
-      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(220, 478);
-      window.__SIDEVIEW_DEBUG__?.placeTestEnemy?.('elite', 360, 500, true);
+      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(660, 478);
+      window.__SIDEVIEW_DEBUG__?.placeTestEnemy?.('elite', 800, 500, true);
     });
     const before = await getState(page);
     expect(before.enemyInfos?.[0].hp).toBe(48);
@@ -140,11 +140,11 @@ test.describe('play-fix r1: 挥剑出手与衔接', () => {
     await startGame(page, 1001);
     await page.evaluate(() => {
       window.__SIDEVIEW_DEBUG__?.clearEnemies?.();
-      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(250, 478);
-      // 精英放 390: 疾攻是穿刺攻击 (精灵盒判定), 疾攻结束时必擦中 (5 血);
+      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(690, 478);
+      // 精英放 830: 疾攻是穿刺攻击 (精灵盒判定), 疾攻结束时必擦中 (5 血);
       // 缓冲轻击随后命中 (6 血)。合起来 36→25, 只中疾攻则是 31——
       // 25 才能证明缓冲轻击出了 (疾攻精灵盒比身体盒宽, 轻击单独够不着会漏测)。
-      window.__SIDEVIEW_DEBUG__?.placeTestEnemy?.('elite', 390, 500, true);
+      window.__SIDEVIEW_DEBUG__?.placeTestEnemy?.('elite', 830, 500, true);
     });
     const before = await getState(page);
     expect(before.enemyInfos?.[0].hp).toBe(48);
@@ -152,7 +152,7 @@ test.describe('play-fix r1: 挥剑出手与衔接', () => {
     await page.keyboard.down('KeyL');
     // 先确认疾攻确实起步 (x 明显右移), 再按 J——否则 L 边沿丢了会静默测不到缓冲。
     await page.waitForFunction(
-      () => (window.__SIDEVIEW_DEBUG__?.getState().x ?? 250) > 265,
+      () => (window.__SIDEVIEW_DEBUG__?.getState().x ?? 690) > 705,
       undefined,
       { timeout: 2000 },
     );
@@ -171,21 +171,23 @@ test.describe('play-fix r1: 挥剑出手与衔接', () => {
   test('离地宽限: 走下平台边缘 80ms 内按跳仍起跳', async ({ page }) => {
     await startGame(page, 1001);
     await page.evaluate(() => {
-      window.__SIDEVIEW_DEBUG__?.clearEnemies?.();
-      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(280, 410);
+      const game = window.__SIDEVIEW_DEBUG__!;
+      game.enterTemplate?.('elite-1');
+      game.clearEnemies?.();
+      game.teleportPlayer?.(560, 414);
     });
     await page.waitForFunction(
       () => window.__SIDEVIEW_DEBUG__?.getState().grounded === true,
       undefined,
       { timeout: 5000 },
     );
-    // 传到平台右沿之外 (平台 x 170–390, 顶 440): 空中, 但离地不到 80ms。
-    await page.evaluate(() => window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(410, 410));
+    // 传到平台右沿之外 (平台 x 480–640, 顶 436): 空中, 但离地不到 80ms。
+    await page.evaluate(() => window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(660, 414));
     await page.keyboard.down('KeyK');
     await page.waitForTimeout(100);
     await page.keyboard.up('KeyK');
     await page.waitForFunction(
-      () => (window.__SIDEVIEW_DEBUG__?.getState().y ?? 500) < 395,
+      () => (window.__SIDEVIEW_DEBUG__?.getState().y ?? 500) < 399,
       undefined,
       { timeout: 1500 },
     );
@@ -194,15 +196,17 @@ test.describe('play-fix r1: 挥剑出手与衔接', () => {
   test('离地宽限过期后按跳不起跳 (对照)', async ({ page }) => {
     await startGame(page, 1001);
     await page.evaluate(() => {
-      window.__SIDEVIEW_DEBUG__?.clearEnemies?.();
-      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(280, 410);
+      const game = window.__SIDEVIEW_DEBUG__!;
+      game.enterTemplate?.('elite-1');
+      game.clearEnemies?.();
+      game.teleportPlayer?.(560, 414);
     });
     await page.waitForFunction(
       () => window.__SIDEVIEW_DEBUG__?.getState().grounded === true,
       undefined,
       { timeout: 5000 },
     );
-    await page.evaluate(() => window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(410, 410));
+    await page.evaluate(() => window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(660, 414));
     // 等 150ms: 正在下落途中 (约 16px, 未落地)、宽限早已过期, 再按跳不应起跳。
     await page.waitForTimeout(150);
     await pressKey(page, 'KeyK');
@@ -214,16 +218,18 @@ test.describe('play-fix r1: 挥剑出手与衔接', () => {
   test('走下平台边缘后 80ms 内按跳两次只跳一次 (修整 B2)', async ({ page }) => {
     await startGame(page, 1001);
     await page.evaluate(() => {
-      window.__SIDEVIEW_DEBUG__?.clearEnemies?.();
-      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(280, 410);
+      const game = window.__SIDEVIEW_DEBUG__!;
+      game.enterTemplate?.('elite-1');
+      game.clearEnemies?.();
+      game.teleportPlayer?.(560, 414);
     });
     await page.waitForFunction(
       () => window.__SIDEVIEW_DEBUG__?.getState().grounded === true,
       undefined,
       { timeout: 5000 },
     );
-    // 传到平台右沿之外 (平台 x 170–390, 顶 440): 空中, 但离地不到 80ms。
-    await page.evaluate(() => window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(410, 410));
+    // 传到平台右沿之外 (平台 x 480–640, 顶 436): 空中, 但离地不到 80ms。
+    await page.evaluate(() => window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(660, 414));
     // 两次短按 (各约 30ms, 第二次仍在 80ms 宽限内): 第一次宽限起跳、
     // 第二次须被消费掉的宽限挡下、不得在空中重设向上速度。
     await page.keyboard.down('KeyK');
@@ -233,29 +239,31 @@ test.describe('play-fix r1: 挥剑出手与衔接', () => {
     await page.waitForTimeout(30);
     await page.keyboard.up('KeyK');
     await page.waitForFunction(
-      () => (window.__SIDEVIEW_DEBUG__?.getState().y ?? 500) < 395,
+      () => (window.__SIDEVIEW_DEBUG__?.getState().y ?? 500) < 399,
       undefined,
       { timeout: 1500 },
     );
-    // 单跳轨迹 (探针实测): 起跳后 400ms y 约 326–328, 随后落回上层平台 (342);
-    // 空中二次跳会把同一时刻的 y 压到约 300 (顶点抬高、落地推迟)。阈值 314
-    // 两边各留约 14px (探针: 单跳 326/328, 双跳 300)。
+    // 单跳轨迹 (探针实测): 起跳后 400ms y 约 330–332, 随后继续向地面下落;
+    // 空中二次跳会把同一时刻的 y 压到约 300 (顶点抬高、落地推迟)。阈值 318
+    // 两边各留约 14px (探针: 单跳 330/332, 双跳 304)。
     await page.waitForTimeout(400);
-    expect((await getState(page)).y).toBeGreaterThan(314);
+    expect((await getState(page)).y).toBeGreaterThan(318);
   });
 
   test('下穿后立即按跳无效 (修整 B2: 继续下落)', async ({ page }) => {
     await startGame(page, 1001);
     await page.evaluate(() => {
-      window.__SIDEVIEW_DEBUG__?.clearEnemies?.();
-      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(280, 410);
+      const game = window.__SIDEVIEW_DEBUG__!;
+      game.enterTemplate?.('elite-1');
+      game.clearEnemies?.();
+      game.teleportPlayer?.(560, 414);
     });
     await page.waitForFunction(
       () => window.__SIDEVIEW_DEBUG__?.getState().grounded === true,
       undefined,
       { timeout: 5000 },
     );
-    expect((await getState(page)).bodyBottom).toBe(432);
+    expect((await getState(page)).bodyBottom).toBe(436);
     // 下+跳穿平台, 穿下后立即再按跳 (仍在 80ms 宽限内): 须无效、继续下落到地面。
     await page.keyboard.down('KeyS');
     await page.keyboard.down('KeyK');
@@ -274,15 +282,17 @@ test.describe('play-fix r1: 挥剑出手与衔接', () => {
   test('下+跳穿单向平台落到地面; 地面上按住下再按跳仍正常起跳', async ({ page }) => {
     await startGame(page, 1001);
     await page.evaluate(() => {
-      window.__SIDEVIEW_DEBUG__?.clearEnemies?.();
-      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(280, 410);
+      const game = window.__SIDEVIEW_DEBUG__!;
+      game.enterTemplate?.('elite-1');
+      game.clearEnemies?.();
+      game.teleportPlayer?.(560, 414);
     });
     await page.waitForFunction(
       () => window.__SIDEVIEW_DEBUG__?.getState().grounded === true,
       undefined,
       { timeout: 5000 },
     );
-    expect((await getState(page)).bodyBottom).toBe(432);
+    expect((await getState(page)).bodyBottom).toBe(436);
 
     await page.keyboard.down('KeyS');
     await pressKey(page, 'KeyK');
@@ -333,7 +343,7 @@ test.describe('play-fix r1: 商店留店', () => {
       window.__SIDEVIEW_DEBUG__?.enterTemplate?.('shop-1');
       window.__SIDEVIEW_DEBUG__?.setHp(28);
       window.__SIDEVIEW_DEBUG__?.setCoins?.(5);
-      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(200, 478);
+      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(864, 478);
     });
     await pressKey(page, 'KeyF');
     await page.waitForFunction(() => window.__SIDEVIEW_DEBUG__?.getState().shopMenuOpen === true);
@@ -374,7 +384,7 @@ test.describe('play-fix r1: 商店留店', () => {
     await startGame(page, 1001);
     await page.evaluate(() => {
       window.__SIDEVIEW_DEBUG__?.enterTemplate?.('shop-1');
-      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(200, 478);
+      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(864, 478);
     });
     await pressKey(page, 'KeyF');
     await page.waitForFunction(() => window.__SIDEVIEW_DEBUG__?.getState().shopMenuOpen === true);
@@ -413,6 +423,7 @@ test.describe('play-fix r1: 商店留店', () => {
       undefined,
       { timeout: 5000 },
     );
+    await expect(page.getByRole('button', { name: '进夜市' })).toBeEnabled();
     await pressKey(page, 'Escape');
     await page.waitForFunction(
       () => window.__SIDEVIEW_DEBUG__?.getState().scene === 'TitleScene',
@@ -553,7 +564,7 @@ test.describe('play-fix r1: Boss 冲撞', () => {
       { timeout: 5000 },
     );
     // 拉开距离: 二阶段远处应发三弹 (同一轮新增三弹, 弹数 ≥3), 随后仍有收招窗口。
-    await page.evaluate(() => window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(200, 478));
+    await page.evaluate(() => window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(970, 478));
     await page.waitForFunction(
       () => (window.__SIDEVIEW_DEBUG__?.getState().enemyBoltsAlive ?? 0) >= 3,
       undefined,
@@ -573,7 +584,7 @@ test.describe('play-fix r1: Boss 冲撞', () => {
     await page.evaluate(() => {
       window.__SIDEVIEW_DEBUG__?.enterTemplate?.('elite-1');
       window.__SIDEVIEW_DEBUG__?.setHp(30);
-      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(520, 478);
+      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(1180, 478);
     });
     // 精英在 180px 内、aiTimer 到时起短冲: 先蓄势、再冲撞。
     await page.waitForFunction(
@@ -601,7 +612,7 @@ test.describe('play-fix r1: 触屏商店卡死', () => {
     await page.evaluate(() => {
       window.__SIDEVIEW_DEBUG__?.enterTemplate?.('shop-1');
       window.__SIDEVIEW_DEBUG__?.setCoins?.(0);
-      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(200, 478);
+      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(864, 478);
     });
     await expect(page.locator('#touch-btn-shop')).toBeVisible();
     await page.locator('#touch-btn-shop').tap();

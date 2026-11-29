@@ -1,4 +1,5 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
+import { NIGHT_MARKET_KEY } from '../../src/game/nightMarket.ts';
 import {
   chainSignature,
   generateStage,
@@ -16,12 +17,36 @@ import {
   pressDoorConfirm,
   pressKey,
   startGame,
+  standAtDoor,
   waitForDoorsRegistered,
   waitForRoomIndex,
   walkRightToX,
 } from './helpers.ts';
 
 const SEED = 20261127;
+
+async function branchDotColor(page: Page): Promise<number[]> {
+  return page.evaluate(() => {
+    const canvas = document.querySelector('canvas')!;
+    return Array.from(canvas.getContext('2d')!.getImageData(347, 30, 1, 1).data);
+  });
+}
+
+async function crossEntranceWall(page: Page): Promise<void> {
+  expect(await walkRightToX(page, 455, 0)).toBe('reached');
+  await pressKey(page, 'KeyD');
+  expect((await getState(page)).x).toBeLessThan(480);
+  await page.keyboard.down('KeyD');
+  try {
+    await pressKey(page, 'Space');
+    await page.waitForFunction(() => {
+      const state = window.__SIDEVIEW_DEBUG__?.getState();
+      return state?.grounded && state.x >= 500 && state.bodyBottom === 436;
+    }, undefined, { timeout: 5000 });
+  } finally {
+    await page.keyboard.up('KeyD');
+  }
+}
 
 test.describe('Night Alley S2 Stage', () => {
   test.beforeEach(async ({ page }) => {
@@ -59,7 +84,7 @@ test.describe('Night Alley S2 Stage', () => {
     await clearCurrentRoom(page);
     state = await getState(page);
     expect(state.curseMenuOpen).toBe(true);
-    expect(state.doors).toHaveLength(0);
+    expect(state.doors).toHaveLength(2);
     await pressKey(page, 'Digit1');
     state = await getState(page);
     expect(state.doors).toHaveLength(2);
@@ -101,6 +126,8 @@ test.describe('Night Alley S2 Stage', () => {
     state = await getState(page);
     expect(state.stageCleared).toBe(true);
     expect(state.enemiesAlive).toBe(0);
+    await expect.poll(() => page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? '{}').last, NIGHT_MARKET_KEY))
+      .toMatchObject({ won: true, stageVersion: 2, slot: 6, branch: 1, cause: '', segment: 4 });
   });
 
   test('full run, combat route: picking the left branch door enters a combat room', async ({
@@ -124,6 +151,8 @@ test.describe('Night Alley S2 Stage', () => {
     await clearStage(page, 0);
     const final = await getState(page);
     expect(final.stageCleared).toBe(true);
+    await expect.poll(() => page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? '{}').last, NIGHT_MARKET_KEY))
+      .toMatchObject({ won: true, stageVersion: 2, slot: 6, branch: 0, cause: '', segment: 4 });
   });
 
   test('branch doors enter different templates: left door enters the combat candidate, right door the chest candidate', async ({
@@ -147,13 +176,14 @@ test.describe('Night Alley S2 Stage', () => {
     await pressKey(page, 'Digit1');
     let state = await getState(page);
     expect(state.doors).toHaveLength(2);
-    expect(state.doors[0].label).toBe('战斗 · 10 钱');
-    expect(state.doors[1].label).toBe('宝箱 · 6 钱');
+    expect(state.doors[0].label).toBe('后巷');
+    expect(state.doors[1].label).toBe('金箱');
     await clickDoor(page, 0);
     await waitForRoomIndex(page, 2);
     state = await getState(page);
     expect(state.roomType).toBe('combat');
     expect(state.roomTemplateId).toBe(branch.candidates[0].id);
+    await expect.poll(() => branchDotColor(page)).toEqual([143, 168, 200, 255]);
 
     // Same seed, fresh run: right door (choice 1) -> chest candidate.
     await startGame(page, SEED);
@@ -168,40 +198,24 @@ test.describe('Night Alley S2 Stage', () => {
     state = await getState(page);
     expect(state.roomType).toBe('chest');
     expect(state.roomTemplateId).toBe(branch.candidates[1].id);
+    await expect.poll(() => branchDotColor(page)).toEqual([232, 179, 75, 255]);
   });
 
-  test('door does not auto-fire when the player stands in the doorway at clear time', async ({
-    page,
-  }) => {
-    test.setTimeout(120000);
+  test('walking into the single door does not advance until a single E confirmation', async ({ page }) => {
     await startGame(page, SEED);
-
-    // Stand where the single door will appear, then clear the room.
-    await page.evaluate(() => {
-      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(785, 478);
-    });
-    await clearCurrentRoom(page);
-    const cleared = await getState(page);
-    expect(cleared.roomCleared).toBe(true);
-    expect(cleared.doors).toHaveLength(1);
-
-    // Several physics steps pass with the player still inside the doorway.
-    await page.waitForTimeout(500);
-    const still = await getState(page);
-    expect(still.roomIndex).toBe(0);
-
-    // Walk out to the left, then back in: exactly one room advance.
-    await page.keyboard.down('KeyA');
-    await page.waitForTimeout(600);
-    await page.keyboard.up('KeyA');
-    await page.keyboard.down('KeyD');
+    await crossEntranceWall(page);
+    expect(await walkRightToX(page, 1770, 0)).toBe('reached');
+    const before = await getState(page);
+    expect(before.roomIndex).toBe(0);
+    expect(before.enemiesAlive).toBeGreaterThan(0);
+    await page.waitForTimeout(250);
+    expect((await getState(page)).doorSubmitAttempts).toBe(before.doorSubmitAttempts);
+    await pressDoorConfirm(page);
     await waitForRoomIndex(page, 1);
-    await page.keyboard.up('KeyD');
-    const after = await getState(page);
-    expect(after.roomIndex).toBe(1);
+    expect((await getState(page)).doorSubmitAttempts).toBe(before.doorSubmitAttempts + 1);
   });
 
-  test('clicking both branch doors in the same frame advances exactly one room', async ({
+  test('same-frame E and both branch clicks advance exactly one room', async ({
     page,
   }) => {
     test.setTimeout(120000);
@@ -215,12 +229,13 @@ test.describe('Night Alley S2 Stage', () => {
     const before = await getState(page);
     expect(before.doors).toHaveLength(2);
 
-    // Two synthetic mousedowns in one JS task: both queue before the next
+    // E and two synthetic mousedowns in one JS task queue before the next
     // frame's POST_UPDATE, so only the first submitDoor may count.
     // (Wait for the doors to be registered in the input plugin first: the
     // click would otherwise fall in the 1-frame setInteractive window.)
     await waitForDoorsRegistered(page);
     const attemptsBefore = before.doorSubmitAttempts;
+    await standAtDoor(page, 0);
     await dispatchTwoDoorClicks(page);
     await waitForRoomIndex(page, 2);
     const after = await getState(page);
@@ -232,7 +247,7 @@ test.describe('Night Alley S2 Stage', () => {
     expect(after.chainSignature).toBe(expected.replace(':null', ':0'));
   });
 
-  test('standing in a branch doorway does not auto-enter; clicking the other door wins', async ({
+  test('standing in a branch doorway does not auto-enter or permit the other door', async ({
     page,
   }) => {
     test.setTimeout(120000);
@@ -251,26 +266,28 @@ test.describe('Night Alley S2 Stage', () => {
     // doorway and let several physics steps pass — the room must not
     // change and no submitDoor attempt may be recorded. (Before the fix
     // this is exactly how the left door hijacked a walk to the right door.)
-    await page.evaluate(() => {
-      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(740, 478);
-    });
+    await standAtDoor(page, 0);
     await page.waitForTimeout(500);
     const standing = await getState(page);
     expect(standing.roomIndex).toBe(1);
     expect(standing.doorSubmitAttempts).toBe(attemptsBefore);
 
-    // Clicking the right door still submits directly (choice 1).
+    const other = standing.doors[1];
+    await clickGamePoint(page, other.x - standing.cameraX!, other.y);
+    await page.waitForTimeout(250);
+    expect((await getState(page)).roomIndex).toBe(1);
+    // Confirm the lower door after moving to its landing.
     await clickDoor(page, 1);
     await waitForRoomIndex(page, 2);
     const after = await getState(page);
     expect(after.roomIndex).toBe(2);
     // Only the click submitted: the overlap never counted an attempt.
-    expect(after.doorSubmitAttempts - attemptsBefore).toBe(1);
+    expect(after.doorSubmitAttempts - attemptsBefore).toBe(2);
     expect(after.roomType).toBe('chest');
     expect(after.chainSignature).toBe(expected.replace(':null', ':1'));
   });
 
-  test('standing in the gap between the two branch doors triggers neither', async ({
+  test('standing beyond the branch interaction range triggers neither', async ({
     page,
   }) => {
     test.setTimeout(120000);
@@ -287,7 +304,7 @@ test.describe('Night Alley S2 Stage', () => {
     // 两门触发区 [710,770]/[800,860] 之间的中立间隙: 传送到 x=785 (身体
     // [771,799] 两边都不沾), 站 500ms, 哪扇门都不该触发、提交计数不变。
     await page.evaluate(() => {
-      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(785, 478);
+      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(2225, 478);
     });
     await page.waitForTimeout(500);
     const standing = await getState(page);
@@ -295,113 +312,33 @@ test.describe('Night Alley S2 Stage', () => {
     expect(standing.doorSubmitAttempts).toBe(attemptsBefore);
   });
 
-  test('clicking a door on its first visible frame still submits', async ({
-    page,
-  }) => {
-    test.setTimeout(120000);
+  test('held E through black-out is consumed, old inputs clear and gravity resumes', async ({ page }) => {
     await startGame(page, SEED);
-
-    await clearCurrentRoom(page);
-    await advanceRoom(page, 0);
-    await clearCurrentRoom(page);
-    await pressKey(page, 'Digit1');
-    // Branch right into the chest room, then click its single door on its
-    // first visible frame: the scene-level pointerdown handler must accept
-    // the click even if setInteractive has not merged into the plugin's
-    // list yet. Arm the click BEFORE triggering the entry: poll (1ms) for
-    // the new single door still sitting in _pendingInsertion, and dispatch
-    // the click in the SAME task that observes it. A click dispatched after
-    // waitForRoomIndex resolves would land after preUpdate already merged
-    // the door, and would not test the first-frame path at all.
-    const clickedInWindow = page.waitForFunction(
-      () => {
-        const s = window.__SIDEVIEW_DEBUG__?.getState();
-        if (!s || s.doors.length !== 1 || s.pendingInsertionSize === 0) {
-          return false;
-        }
-        const canvas = document.querySelector('canvas');
-        if (!canvas) {
-          throw new Error('no canvas');
-        }
-        const rect = canvas.getBoundingClientRect();
-        canvas.dispatchEvent(
-          new MouseEvent('mousedown', {
-            bubbles: true,
-            clientX: rect.left + (785 / 960) * rect.width,
-            clientY: rect.top + (455 / 540) * rect.height,
-            button: 0,
-          }),
-        );
-        return true;
-      },
-      undefined,
-      { timeout: 10000, polling: 1 },
-    );
-    await clickDoor(page, 1);
-    await clickedInWindow;
-    await waitForRoomIndex(page, 3);
-    const after = await getState(page);
-    expect(after.roomType).toBe('shop');
-  });
-
-  test('a dash into a door leaves gravity working in the next room', async ({
-    page,
-  }) => {
-    test.setTimeout(120000);
-    await startGame(page, SEED);
-
-    // Dash into the room-1 SINGLE door ("继续前进", still walk-through):
-    // branch doors need an E confirm, so a mid-dash branch entry can no
-    // longer happen — the single door keeps the original coverage (the
-    // overlap fires mid-dash, so the room changes while the dash still has
-    // gravity disabled).
-    await clearCurrentRoom(page);
-    const before = await getState(page);
-    expect(before.doors).toHaveLength(1);
-
-    // Dash (L) into the doorway from just short of it: the overlap fires
-    // mid-dash (dash 0.18s at 520px/s covers 93px; the zone starts 51px
-    // ahead of the teleport point), so the room changes while the dash
-    // still has gravity disabled.
-    await page.evaluate(() => {
-      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(690, 478);
-    });
-    expect((await getState(page)).roomIndex).toBe(0);
-    await page.keyboard.down('KeyD');
-    await pressKey(page, 'KeyL');
-    await waitForRoomIndex(page, 1);
-    await page.keyboard.up('KeyD');
-    const after = await getState(page);
-    expect(after.roomType).toBe('combat');
-
-    // The dash lasts 0.18s and the transition happens ~40ms in, so a jump
-    // key pressed right after the room change would be swallowed: jump
-    // lives in the update loop's else-branch (dashTimer > 0 skips it) and
-    // JustDown only lasts one frame. Wait the dash out first.
-    await page.waitForTimeout(250);
-    // Gravity must work in the new room: jump and land back on the ground.
-    // (Without the fix the player rises with no gravity and never lands.)
-    // Assert airborne FIRST: grounded && bodyBottom === 500 is already true
-    // before the jump, so the landing assertion alone could pass with no
-    // jump at all. Hold Space (don't press): a sub-frame down+up is
-    // swallowed because Key.onUp clears _justDown before the update loop
-    // polls JustDown (same reason the arcade test holds KeyK for 90ms).
-    await page.keyboard.down('Space');
-    await page.waitForTimeout(100);
-    await page.keyboard.up('Space');
-    await page.waitForFunction(
-      () => (window.__SIDEVIEW_DEBUG__?.getState().bodyBottom ?? 500) < 490,
-      undefined,
-      { timeout: 5000 },
-    );
-    await page.waitForFunction(
-      () => {
-        const s = window.__SIDEVIEW_DEBUG__?.getState();
-        return s?.grounded === true && s?.bodyBottom === 500;
-      },
-      undefined,
-      { timeout: 5000 },
-    );
+    await standAtDoor(page, 0);
+    await page.keyboard.down('KeyE');
+    try {
+      await page.waitForFunction(() => window.__SIDEVIEW_DEBUG__?.getState().transitioning);
+      await page.keyboard.down('Space');
+      await page.keyboard.down('KeyL');
+      try {
+        await waitForRoomIndex(page, 1);
+        await page.waitForTimeout(100);
+        expect((await getState(page)).bodyBottom).toBe(500);
+      } finally {
+        await page.keyboard.up('Space');
+        await page.keyboard.up('KeyL');
+      }
+    } finally {
+      await page.keyboard.up('KeyE');
+    }
+    const entered = await getState(page);
+    expect(entered.x).toBeCloseTo(100);
+    expect(entered.doorSubmitAttempts).toBe(1);
+    await pressKey(page, 'Space');
+    expect(await getState(page)).toMatchObject({ cameraY: 0 });
+    expect((await getState(page)).bodyBottom).toBeLessThan(490);
+    await page.waitForFunction(() => window.__SIDEVIEW_DEBUG__?.getState().grounded);
+    expect((await getState(page)).bodyBottom).toBe(500);
   });
 
   test('chest room coins are collectible', async ({ page }) => {
@@ -418,10 +355,9 @@ test.describe('Night Alley S2 Stage', () => {
     expect(before.roomType).toBe('chest');
     expect(before.enemiesAlive).toBe(0);
 
-    // The chest room's 5 coins sit around x=480: teleport onto them and
-    // collect all 5 (pickup radius 40 covers the whole spread).
+    // Teleport to the authored chest platform and collect the nearby coins.
     await page.evaluate(() => {
-      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(480, 478);
+      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(720, 350);
     });
     await page.waitForFunction(
       (coins) => (window.__SIDEVIEW_DEBUG__?.getState().coins ?? 0) >= coins,
@@ -453,9 +389,9 @@ test.describe('Night Alley S2 Stage', () => {
     // doors no longer fire on overlap: walking in from the entrance would
     // otherwise hit the left door first — see the test above).
     await page.evaluate(() => {
-      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(785, 478);
+      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(2225, 478);
     });
-    const outcome = await walkRightToX(page, 815, 1);
+    const outcome = await walkRightToX(page, 2250, 1);
     expect(outcome).toBe('reached');
     await pressDoorConfirm(page);
     await waitForRoomIndex(page, 2);
@@ -488,7 +424,7 @@ test.describe('Night Alley S2 Stage', () => {
     await page.evaluate(() => {
       window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(100, 478);
     });
-    const outcome = await walkRightToX(page, 815, 1);
+    const outcome = await walkRightToX(page, 2250, 1);
     expect(outcome).toBe('reached');
     await pressDoorConfirm(page);
     await waitForRoomIndex(page, 2);
@@ -517,7 +453,13 @@ test.describe('Night Alley S2 Stage', () => {
     await page.evaluate(() => {
       window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(100, 478);
     });
-    const outcome = await walkRightToX(page, 735, 1);
+    await page.evaluate(() => window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(1980, 478));
+    await pressKey(page, 'Space');
+    await page.waitForFunction(() => {
+      const s = window.__SIDEVIEW_DEBUG__?.getState();
+      return s?.grounded && s.bodyBottom === 436;
+    });
+    const outcome = await walkRightToX(page, 2250, 1);
     expect(outcome).toBe('reached');
     await pressDoorConfirm(page);
     await waitForRoomIndex(page, 2);
@@ -569,9 +511,22 @@ test.describe('Night Alley S2 Stage', () => {
     expect(second.chainSignature).toBe(first.chainSignature);
   });
 
+  test('refresh after selecting a branch restarts the same seed from the entrance', async ({ page }) => {
+    await startGame(page, SEED);
+    await advanceRoom(page);
+    await advanceRoom(page, 0);
+    expect((await getState(page)).chainSignature).toBe(chainSignature(generateStage(SEED)).replace(':null', ':0'));
+    await startGame(page, SEED);
+    const entry = await getState(page);
+    expect(entry).toMatchObject({ roomIndex: 0, x: 100, hp: entry.maxHp, bodyBottom: 500 });
+    expect(entry.chainSignature).toBe(chainSignature(generateStage(SEED)));
+  });
+
   test('death then same-seed retry reproduces the chain', async ({ page }) => {
     await startGame(page, SEED);
     const before = await getState(page);
+    await advanceRoom(page);
+    await advanceRoom(page, 1);
 
     await page.evaluate(() => {
       window.__SIDEVIEW_DEBUG__?.setHp(0);
@@ -582,6 +537,7 @@ test.describe('Night Alley S2 Stage', () => {
     const dead = await getState(page);
     expect(dead.seed).toBe(SEED);
 
+    await expect(page.getByRole('button', { name: '进夜市' })).toBeEnabled();
     await pressKey(page, 'KeyR');
     await page.waitForFunction(
       () => {
@@ -592,7 +548,7 @@ test.describe('Night Alley S2 Stage', () => {
       { timeout: 10000 },
     );
     const retried = await getState(page);
-    expect(retried.seed).toBe(SEED);
+    expect(retried).toMatchObject({ seed: SEED, x: 100, bodyBottom: 500, cameraX: 0, hp: retried.maxHp });
     expect(retried.chainSignature).toBe(before.chainSignature);
   });
 
@@ -608,6 +564,7 @@ test.describe('Night Alley S2 Stage', () => {
     await page.waitForFunction(
       () => window.__SIDEVIEW_DEBUG__?.getState().scene === 'GameOverScene',
     );
+    await expect(page.getByRole('button', { name: '进夜市' })).toBeEnabled();
     await pressKey(page, 'Escape');
     await page.waitForFunction(
       () => window.__SIDEVIEW_DEBUG__?.getState().scene === 'TitleScene',
@@ -631,15 +588,13 @@ test.describe('Night Alley S2 Stage', () => {
     test.setTimeout(120000);
     await startGame(page, SEED);
 
-    // Room 0 has 3 template demons; spawn one more right next to the player
-    // so a live enemy is in contact range when the room changes. (The
-    // normal residue test below clears every room first, so it never
-    // exercises clearRoomState's live-enemy destruction path.)
+    // The entrance has two authored enemies; spawn a third next to the player.
+    // This exercises cleanup while contact is still possible.
     await page.evaluate(() => {
       window.__SIDEVIEW_DEBUG__?.spawnEnemyNearPlayer?.();
     });
     const before = await getState(page);
-    expect(before.enemiesAlive).toBe(5);
+    expect(before.enemiesAlive).toBe(3);
 
     // Controlled room change with live enemies (debug entry, not a door).
     await page.evaluate(() => {
@@ -647,11 +602,10 @@ test.describe('Night Alley S2 Stage', () => {
     });
     const entered = await getState(page);
     expect(entered.enemiesAlive).toBe(0);
-    // The chest room has exactly 3 active colliders (2 persistent player
-    // colliders + 1 door overlap); a leaked enemy collider would make it 5.
+    // The chest room keeps only the two persistent terrain colliders.
     // Poll until the physics queue settles instead of reading mid-transition.
     await page.waitForFunction(
-      () => window.__SIDEVIEW_DEBUG__?.getState().activeColliders === 3,
+      () => window.__SIDEVIEW_DEBUG__?.getState().activeColliders === 2,
       undefined,
       { timeout: 5000 },
     );
@@ -680,11 +634,10 @@ test.describe('Night Alley S2 Stage', () => {
     expect(entered.roomType).toBe('chest');
     expect(entered.enemiesAlive).toBe(0);
 
-    // Old rooms' colliders must be gone too: a chest room has exactly 3
-    // active colliders (2 persistent player colliders + 1 door overlap).
+    // The chest room keeps only the two persistent terrain colliders.
     // Poll until the physics queue settles instead of reading mid-transition.
     await page.waitForFunction(
-      () => window.__SIDEVIEW_DEBUG__?.getState().activeColliders === 3,
+      () => window.__SIDEVIEW_DEBUG__?.getState().activeColliders === 2,
       undefined,
       { timeout: 5000 },
     );
@@ -791,7 +744,6 @@ test.describe('Night Alley S2 Stage', () => {
     test.setTimeout(180000);
     await startGame(page, SEED);
 
-    const ground = { top: 500, minX: 78, maxX: 882 };
     const surfaceOf = (p: { x: number; y: number; w: number; h: number }) => ({
       top: p.y - p.h / 2,
       minX: p.x - p.w / 2 + 14,
@@ -813,7 +765,11 @@ test.describe('Night Alley S2 Stage', () => {
 
       for (const step of jumpPlan(template)) {
         const from =
-          step.fromIndex === null ? ground : surfaceOf(template.platforms[step.fromIndex]);
+          step.fromIndex === null
+            ? { top: template.ground[step.groundIndex!][2],
+                minX: template.ground[step.groundIndex!][0] + 14,
+                maxX: template.ground[step.groundIndex!][1] - 14 }
+            : surfaceOf(template.platforms[step.fromIndex]);
         const target = surfaceOf(template.platforms[step.platformIndex]);
         const targetCenter = (target.minX + target.maxX) / 2;
         const overlaps = target.minX <= from.maxX && from.minX <= target.maxX;
@@ -848,14 +804,16 @@ test.describe('Night Alley S2 Stage', () => {
           await page.keyboard.down(moveKey);
         }
         if (upward) {
-          await page.keyboard.down('KeyK');
-          await page.waitForTimeout(90);
-          await page.keyboard.up('KeyK');
+          await pressKey(page, 'KeyK');
         }
-        await page.waitForTimeout(650);
         if (moveKey) {
+          await page.waitForFunction(({ min, max }) => {
+            const x = window.__SIDEVIEW_DEBUG__!.getState().x;
+            return x >= min && x <= max;
+          }, { min: target.minX, max: target.maxX });
           await page.keyboard.up(moveKey);
         }
+        await page.waitForTimeout(650);
         await page.waitForTimeout(150);
 
         const state = await getState(page);
@@ -869,6 +827,154 @@ test.describe('Night Alley S2 Stage', () => {
         ).toBeLessThanOrEqual(3);
       }
     }
+  });
+
+  test('960 crossing preserves map, health and movement with a fixed vertical camera', async ({ page }) => {
+    await startGame(page, SEED);
+    await page.evaluate(() => window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(800, 478));
+    await page.keyboard.down('KeyD');
+    try {
+      await page.waitForFunction(() => window.__SIDEVIEW_DEBUG__!.getState().x >= 935);
+      const a = await getState(page);
+      await page.waitForFunction(() => window.__SIDEVIEW_DEBUG__!.getState().x >= 980);
+      const b = await getState(page);
+      expect(b).toMatchObject({ roomTemplateId: a.roomTemplateId, hp: a.hp, cameraY: 0 });
+      expect(b.cameraX! - a.cameraX!).toBeGreaterThan(20);
+      expect(b.cameraX! - a.cameraX!).toBeLessThan(80);
+      expect(b.x - a.x).toBeGreaterThan(30);
+      expect(a.velocityX).toBe(160);
+      expect(b.velocityX).toBe(a.velocityX);
+      expect(a.parallaxX).toBe(Math.round(a.cameraX! * 0.5));
+      expect(b.parallaxX).toBe(Math.round(b.cameraX! * 0.5));
+    } finally {
+      await page.keyboard.up('KeyD');
+    }
+  });
+
+  test('elite gate rejects E until the elite falls, then awaits confirmation', async ({ page }) => {
+    await startGame(page, SEED);
+    await advanceRoom(page);
+    await advanceRoom(page, 1);
+    await advanceRoom(page);
+    await advanceRoom(page);
+    await standAtDoor(page, 0);
+    expect((await getState(page)).doors[0].locked).toBe(true);
+    await pressDoorConfirm(page);
+    expect((await getState(page)).roomIndex).toBe(4);
+    await clearCurrentRoom(page);
+    expect((await getState(page)).doors[0].locked).toBe(false);
+    expect((await getState(page)).roomIndex).toBe(4);
+    await standAtDoor(page, 0);
+    await pressDoorConfirm(page);
+    await waitForRoomIndex(page, 5);
+  });
+
+  test('all seven maps have a continuous playable route from entry to tail', async ({ page }) => {
+    test.setTimeout(180000);
+    await startGame(page, SEED);
+    for (const template of ROOM_TEMPLATES) {
+      const entry = await page.evaluate((id) => {
+        const game = window.__SIDEVIEW_DEBUG__!;
+        game.enterTemplate?.(id);
+        game.setHp(30);
+        return game.getState();
+      }, template.id);
+      expect(entry).toMatchObject({ roomTemplateId: template.id, x: 100, cameraX: 0, cameraY: 0 });
+      if (template.type === 'entrance') await crossEntranceWall(page);
+      const tail = template.type === 'boss' ? 1680 : template.width - 145;
+      expect(await walkRightToX(page, tail, entry.roomIndex), template.id).toBe('reached');
+      const after = await getState(page);
+      expect(after.roomTemplateId).toBe(template.id);
+      expect(after.cameraX).toBeGreaterThan(0);
+      expect(after.cameraY).toBe(0);
+      if (template.type === 'boss') continue;
+      expect(await walkRightToX(page, template.width - 79, entry.roomIndex), template.id).toBe('reached');
+      await expect.poll(async () => (await getState(page)).cameraX).toBe(template.width - 960);
+    }
+  });
+
+  test('the shrine activates at x=960 and keeps the arena bounds until the boss dies', async ({ page }) => {
+    await startGame(page, SEED);
+    await page.evaluate(() => {
+      const game = window.__SIDEVIEW_DEBUG__!;
+      game.enterTemplate?.('boss-1', 5);
+      game.teleportPlayer?.(950, 478);
+    });
+    await page.waitForTimeout(100);
+    expect((await getState(page)).bossArenaLocked).toBe(false);
+    expect(await walkRightToX(page, 969, 5)).toBe('reached');
+    expect((await getState(page)).bossArenaLocked).toBe(true);
+    await page.keyboard.down('KeyA');
+    try {
+      await expect.poll(async () => (await getState(page)).x).toBe(960);
+    } finally {
+      await page.keyboard.up('KeyA');
+    }
+    await page.evaluate(() => window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(1720, 478));
+    await page.keyboard.down('KeyD');
+    try {
+      await expect.poll(async () => (await getState(page)).x).toBe(1728);
+    } finally {
+      await page.keyboard.up('KeyD');
+    }
+    await clearCurrentRoom(page);
+    expect(await getState(page)).toMatchObject({ bossArenaLocked: false, stageCleared: true });
+  });
+
+  test('door fade preserves pickups and HP and removes active projectiles', async ({ page }) => {
+    await startGame(page, SEED);
+    await advanceRoom(page);
+    await standAtDoor(page, 1);
+    await page.evaluate(() => {
+      const game = window.__SIDEVIEW_DEBUG__!;
+      game.placeTestEnemy?.('shooter', game.getState().x - 195, 500);
+    });
+    await expect.poll(async () => (await getState(page)).enemyBoltsAlive, { timeout: 3000 }).toBeGreaterThan(0);
+    await pressDoorConfirm(page);
+    await waitForRoomIndex(page, 2);
+    expect(await getState(page)).toMatchObject({ enemyBoltsAlive: 0, hp: 30 });
+    await page.evaluate(() => {
+      const game = window.__SIDEVIEW_DEBUG__!;
+      game.setHp(23);
+      game.teleportPlayer?.(1424, 478);
+    });
+    await expect.poll(async () => (await getState(page)).coins).toBe(3);
+    await standAtDoor(page, 0);
+    await pressKey(page, 'KeyA');
+    await pressKey(page, 'KeyQ');
+    await page.keyboard.down('KeyJ');
+    try {
+      await page.waitForTimeout(100);
+      expect((await getState(page)).talismanProjectilesAlive).toBeGreaterThan(0);
+      await pressDoorConfirm(page);
+      await waitForRoomIndex(page, 3);
+      const entry = await getState(page);
+      expect(entry).toMatchObject({ x: 100, cameraX: 0, hp: 23, coins: 3, talismanProjectilesAlive: 0 });
+      expect(entry.lastDoorTransitionMs).toBeGreaterThanOrEqual(200);
+      expect(entry.lastDoorTransitionMs).toBeLessThanOrEqual(240);
+      await page.waitForTimeout(2000);
+      expect(await getState(page)).toMatchObject({ hp: 23, coins: 3, enemyBoltsAlive: 0, talismanProjectilesAlive: 0 });
+    } finally {
+      await page.keyboard.up('KeyJ');
+    }
+    await pressKey(page, 'KeyJ');
+    expect((await getState(page)).talismanProjectilesAlive).toBeGreaterThan(0);
+  });
+
+  test('door transitions meet the wall-clock timing budget across repeated builds', async ({ page }) => {
+    await startGame(page, SEED);
+    const durations: number[] = [];
+    for (let sample = 0; sample < 20; sample += 1) {
+      await page.evaluate(() => window.__SIDEVIEW_DEBUG__?.enterTemplate?.('entrance-1', 0));
+      await advanceRoom(page);
+      const state = await getState(page);
+      expect(state.lastDoorBuildMs).toBeLessThanOrEqual(40);
+      durations.push(state.lastDoorTransitionMs!);
+    }
+    durations.sort((a, b) => a - b);
+    expect(durations[0]).toBeGreaterThanOrEqual(200);
+    expect(durations[9]).toBeLessThanOrEqual(240);
+    expect(durations[18]).toBeLessThanOrEqual(250);
   });
 
   test('HUD room progress follows the room index', async ({ page }) => {

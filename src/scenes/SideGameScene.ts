@@ -1,3 +1,4 @@
+import { ScrollCamera } from '../game/scrollCamera.ts';
 import Phaser from 'phaser';
 import {
   ARENA_HEIGHT,
@@ -14,7 +15,7 @@ import {
   PLAYER_SPEED,
   type PlayerForm,
   SHOP_COUNTER_INTERACT_RADIUS,
-  SHOP_COUNTER_X,
+
   SHOP_ITEMS,
   type ShopItemId,
   SHOOTER_BOLT_DAMAGE,
@@ -71,7 +72,7 @@ import {
   sideEnemyStatsForKind,
 } from '../game/balance.ts';
 import { addPixelText } from '../game/pixelFont.ts';
-import { buildNightAlleyBackdrop, computePlatformTileLayout, drawAlleyRoom, ensureGameTextures, PALETTE } from '../game/pixelart.ts';
+import { computePlatformTileLayout, drawAlleyRoom, ensureGameTextures, PALETTE } from '../game/pixelart.ts';
 import {
   applySideKnockbackImpulse,
   canMergeSideDamageNumber,
@@ -117,7 +118,7 @@ import {
   getTemplateById,
   resolveTemplate,
   roomName,
-  templateForSlot,
+  STAGE_VERSION,
   type RoomTemplate,
   type RoomType,
   type StageChain,
@@ -235,15 +236,15 @@ interface DamageNumberEntry {
 interface Door {
   choice: number;
   label: string;
-  zone: Phaser.GameObjects.Zone;
+  surfaceY: number;
+  locked: boolean;
+  seal: Phaser.GameObjects.Rectangle;
   bg: Phaser.GameObjects.Rectangle;
   /** 门板像素图 (64×96, 居中盖在门区上; hideDoors 里销毁)。 */
   img: Phaser.GameObjects.Image;
   labelText: Phaser.GameObjects.BitmapText;
   bounds: Phaser.Geom.Rectangle;
-  overlap: Phaser.Physics.Arcade.Collider;
-  /** 门生成时玩家已在门区内则为 false, 须先离开、再重新进入才启用。 */
-  overlapArmed: boolean;
+
 }
 
 export class SideGameScene extends Phaser.Scene {
@@ -289,12 +290,30 @@ export class SideGameScene extends Phaser.Scene {
   /** S2 房间链状态 (§4)。 */
   private chain!: StageChain;
   private roomIndex = 0;
+  private readonly scrollCamera = new ScrollCamera();
+  private middleLayer: Phaser.GameObjects.TileSprite[] = [];
+  private transitionMask!: Phaser.GameObjects.Rectangle;
+  private lastDoorTransitionMs = 0;
+  private lastDoorBuildMs = 0;
+  private doorFade: { next: number; startedAt: number; buildMs: number | null } | null = null;
+
+  private get transitioning(): boolean {
+    return this.doorFade !== null;
+  }
+  private previousEncounterX = 100;
+  // Arcade bounds use body edges, 14px either side of the player center.
+  private readonly bossBounds = new Phaser.Geom.Rectangle(
+    960 - SIDE_PLAYER_BODY_WIDTH / 2, HUD_HEIGHT,
+    1728 - 960 + SIDE_PLAYER_BODY_WIDTH, ARENA_HEIGHT - HUD_HEIGHT,
+  );
+  private furthestX = 100;
+  private encounters = new Map<EnemyUnit, { trigger: number; range: number; left: number; right: number; active: boolean }>();
   private runSeed = 0;
   private currentTemplate!: RoomTemplate;
   /** 整关打通 (与 roomCleared 分离): 只有它才弹结算横幅并解锁 R/Esc。 */
   private stageCleared = false;
   private doorUsed = false;
-  private pendingTransition: { next: number } | null = null;
+  private pendingTransition: { next: number; confirmedAt: number } | null = null;
   private doors: Door[] = [];
   /** 诊断: submitDoor 被调用的总次数 (含被 doorUsed 挡下的重复提交)。 */
   private doorSubmitAttempts = 0;
@@ -434,19 +453,19 @@ export class SideGameScene extends Phaser.Scene {
     this.resetState();
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.closeResult());
     ensureGameTextures(this);
-    buildNightAlleyBackdrop(this, 0, false);
-
-    this.physics.world.setBounds(
-      SIDE_WALL_WIDTH,
-      HUD_HEIGHT,
-      ARENA_WIDTH - SIDE_WALL_WIDTH * 2,
-      ARENA_HEIGHT - HUD_HEIGHT,
-    );
-
+    this.cameras.main.setRoundPixels(true);
     this.createArenaBase();
-    this.createForeground();
     this.createPlayer();
+    const hudStart = this.children.length;
     this.createHud();
+    for (const object of this.children.list.slice(hudStart)) {
+      (object as Phaser.GameObjects.Rectangle).setScrollFactor(0);
+    }
+    this.transitionMask = this.add.rectangle(480, 270, 960, 540, 0)
+      .setScrollFactor(0).setDepth(100).setAlpha(0);
+    this.doorFade = null;
+    this.lastDoorTransitionMs = 0;
+    this.lastDoorBuildMs = 0;
     this.createRoomBanner();
     this.bindInputs();
     this.createTouchOverlay();
@@ -491,8 +510,16 @@ export class SideGameScene extends Phaser.Scene {
         stageCleared: this.stageCleared,
         chainSignature: chainSignature(this.chain),
         doors: this.doors.map(
-          (d): DoorDebugInfo => ({ choice: d.choice, label: d.label }),
+          (d): DoorDebugInfo => ({ choice: d.choice, label: d.label, x: d.bounds.centerX, y: d.bounds.centerY, surfaceY: d.surfaceY, locked: d.locked }),
         ),
+        cameraX: this.cameras.main.scrollX,
+        cameraY: this.cameras.main.scrollY,
+        parallaxX: this.middleLayer[0].tilePositionX,
+        mapWidth: this.currentTemplate.width,
+        transitioning: this.transitioning,
+        lastDoorTransitionMs: this.lastDoorTransitionMs,
+        lastDoorBuildMs: this.lastDoorBuildMs,
+        bossArenaLocked: (this.player.body as Phaser.Physics.Arcade.Body).customBoundsRectangle === this.bossBounds,
         doorUsed: this.doorUsed,
         pendingNext: this.pendingTransition ? this.pendingTransition.next : null,
         doorSubmitAttempts: this.doorSubmitAttempts,
@@ -592,7 +619,7 @@ export class SideGameScene extends Phaser.Scene {
         }
         const preferredX = this.player.x + this.facing * 38;
         const minX = SIDE_WALL_WIDTH + 24;
-        const maxX = ARENA_WIDTH - SIDE_WALL_WIDTH - 24;
+        const maxX = this.currentTemplate.width - SIDE_WALL_WIDTH - 24;
         const spawnX =
           preferredX >= minX && preferredX <= maxX
             ? preferredX
@@ -667,7 +694,7 @@ export class SideGameScene extends Phaser.Scene {
         this.clearRoomState();
         if (slotIndex !== undefined && this.chain.slots[slotIndex]) {
           this.roomIndex = slotIndex;
-          this.enterRoomWithTemplate(templateForSlot(template, slotIndex));
+          this.enterRoomWithTemplate(template);
         } else {
           this.enterRoomWithTemplate(template);
         }
@@ -682,6 +709,8 @@ export class SideGameScene extends Phaser.Scene {
         this.player.setAlpha(1);
         const body = this.player.body as Phaser.Physics.Arcade.Body;
         body.reset(x, y);
+        this.previousEncounterX = x;
+        this.setCameraScroll(this.scrollCamera.reset(x, this.currentTemplate.width));
         this.wasAirborne = false;
       },
       captureRoom: () => new Promise<string>((resolve) => {
@@ -690,7 +719,7 @@ export class SideGameScene extends Phaser.Scene {
           for (const obj of this.children.list) {
             const renderable = obj as Phaser.GameObjects.GameObject &
               Phaser.GameObjects.Components.Visible & Phaser.GameObjects.Components.Depth;
-            if (renderable.visible && (renderable.depth >= 5 || obj === this.player)) {
+            if (renderable.visible && !this.roomDecor.includes(obj) && (renderable.depth >= 5 || obj === this.player)) {
               hidden.push(renderable);
               renderable.setVisible(false);
             }
@@ -807,48 +836,81 @@ export class SideGameScene extends Phaser.Scene {
   private createArenaBase(): void {
     this.groundGroup = this.physics.add.staticGroup();
 
-    // Ground: top at y = 500, tile_ground 平铺 960×40。
-    const ground = this.add
-      .tileSprite(0, SIDE_GROUND_Y, ARENA_WIDTH, 40, 'tile_ground')
-      .setOrigin(0, 0)
-      .setDepth(4);
-    this.groundGroup.add(ground);
-
     this.platforms = this.physics.add.staticGroup();
   }
 
-  /** 前景顶檐与两侧短悬索。悬索留在墙带内。 */
-  private createForeground(): void {
-    this.add
-      .tileSprite(0, 60, ARENA_WIDTH, 32, 'decor_eaves')
-      .setOrigin(0, 0)
-      .setDepth(11);
-    for (const x of [0, ARENA_WIDTH - 64]) {
-      this.add
-        .tileSprite(x, 300, 64, 16, 'decor_rope')
-        .setOrigin(0, 0)
-        .setAlpha(0.55)
-        .setDepth(11);
+  private buildStreet(template: RoomTemplate): void {
+    const { width, ground } = template;
+    this.physics.world.setBounds(64, HUD_HEIGHT, width - 128, ARENA_HEIGHT - HUD_HEIGHT);
+    this.cameras.main.setBounds(0, 0, width, ARENA_HEIGHT);
+    this.roomDecor.push(this.add.tileSprite(0, 0, width, 64, 'bg_sky').setOrigin(0).setDepth(0));
+    this.middleLayer = [
+      this.add.tileSprite(0, 64, ARENA_WIDTH, 64, 'bg_houses'),
+      this.add.tileSprite(0, 128, ARENA_WIDTH, ARENA_HEIGHT - 128, 'alley_wall_tile').setAlpha(0.28),
+    ];
+    for (const tile of this.middleLayer) {
+      this.roomDecor.push(tile.setOrigin(0).setScrollFactor(0).setDepth(1));
+    }
+    this.roomDecor.push(this.add.tileSprite(0, 60, width, 32, 'decor_eaves').setOrigin(0).setDepth(11));
+    for (const x of [0, width - 64]) {
+      this.roomDecor.push(this.add.tileSprite(x, 0, 64, ARENA_HEIGHT, 'alley_wall_tile')
+        .setOrigin(0).setDepth(2));
+    }
+    for (const [left, right, top] of ground) {
+      const h = ARENA_HEIGHT - top;
+      const w = right - left;
+      const slab = this.add.rectangle(left + w / 2, top + h / 2, w, h, 0).setVisible(false);
+      this.groundGroup.add(slab);
+      const body = slab.body as Phaser.Physics.Arcade.StaticBody;
+      body.checkCollision.down = false;
+      this.roomDecor.push(this.add.tileSprite(left, top, w, h, 'tile_ground').setOrigin(0).setDepth(5));
     }
   }
 
-  private addPlatform(x: number, y: number, w: number, h: number): void {
+  private setCameraScroll(x: number): void {
+    this.cameras.main.setScroll(x, 0);
+    for (const tile of this.middleLayer) tile.tilePositionX = Math.round(x * 0.5);
+  }
+
+  private stepGround(body: Phaser.Physics.Arcade.Body): void {
+    if (!body.blocked.down || !body.velocity.x || body.velocity.y < 0) return;
+    const edge = body.velocity.x > 0 ? body.right + 1 : body.left - 1;
+    const step = this.currentTemplate.ground.find(([left, right, top]) =>
+      edge >= left && edge <= right && Math.abs(body.bottom - top - 16) < 1);
+    if (step) {
+      body.position.y -= 16;
+      body.updateCenter();
+    }
+  }
+
+  private addPlatform(x: number, y: number, w: number, h: number, solid = false): void {
     // 物理体: 与原平台同 x/y/w/h 的不可见静态体 (单向平台标志照旧)。
     const bodyRect = this.add.rectangle(x, y, w, h, 0x000000, 0).setVisible(false);
     this.platforms.add(bodyRect);
     // play-fix r1: 记一份矩形, 下+跳只在脚下确为平台时穿 (地面不穿)。
-    this.platformRects.push({ x, y, w, h });
+    if (!solid) this.platformRects.push({ x, y, w, h });
     const body = bodyRect.body as Phaser.Physics.Arcade.StaticBody;
-    body.checkCollision.down = false;
-    body.checkCollision.left = false;
-    body.checkCollision.right = false;
-    // 视觉: 左端 + 中段 + 右端三段式 (depth 4), 位置与尺寸不动。
+    if (!solid) {
+      body.checkCollision.down = false;
+      body.checkCollision.left = false;
+      body.checkCollision.right = false;
+    }
+    // 实台延用街底纹理，端盖铺在顶面。
+    if (solid && h > 16) {
+      this.roomDecor.push(this.add.tileSprite(x - w / 2, y - h / 2, w, h, 'tile_ground')
+        .setOrigin(0).setDepth(4));
+    }
     const leftX = x - w / 2;
     const topY = y - h / 2;
     for (const seg of computePlatformTileLayout(w)) {
       const tile = seg.key === 'tile_platform_mid'
-        ? this.add.tileSprite(leftX + seg.offsetX, topY, seg.width, h, seg.key)
+        ? this.add.tileSprite(leftX + seg.offsetX, topY, seg.width, Math.min(h, 16), seg.key)
         : this.add.image(leftX + seg.offsetX, topY, seg.key);
+      if (tile instanceof Phaser.GameObjects.Image && seg.width < tile.width) {
+        const cropX = seg.key === 'tile_platform_right' ? tile.width - seg.width : 0;
+        tile.setCrop(cropX, 0, seg.width, tile.height);
+        tile.x -= cropX;
+      }
       this.roomDecor.push(tile.setOrigin(0, 0).setDepth(4));
     }
   }
@@ -882,6 +944,7 @@ export class SideGameScene extends Phaser.Scene {
     this.screenFlash = this.add
       .rectangle(ARENA_WIDTH / 2, ARENA_HEIGHT / 2, ARENA_WIDTH, ARENA_HEIGHT, 0xb03a2e, 0.25)
       .setDepth(30)
+      .setScrollFactor(0)
       .setAlpha(0);
   }
 
@@ -931,6 +994,7 @@ export class SideGameScene extends Phaser.Scene {
       color: PALETTE.paperWhite,
       origin: 0.5,
     })
+      .setScrollFactor(0)
       .setDepth(26)
       .setVisible(false);
     // 双门确认提示：平时隐藏，updateBranchDoorPrompt 在玩家站进某扇门区时
@@ -942,7 +1006,7 @@ export class SideGameScene extends Phaser.Scene {
     })
       .setDepth(11)
       .setVisible(false);
-    this.shopHintText = addPixelText(this, SHOP_COUNTER_X, 392, '按 F 开店', {
+    this.shopHintText = addPixelText(this, 864, 392, '按 F 开店', {
       size: 12,
       color: PALETTE.lanternYellow,
       origin: 0.5,
@@ -960,12 +1024,15 @@ export class SideGameScene extends Phaser.Scene {
     // 门点击统一入口: 按实时门区判定, 不依赖 bg 的 setInteractive 注册时序
     // (见 showDoors)。submitDoor 自带 doorUsed 锁定, 重复点击无效果。
     this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
-      for (const door of this.doors) {
-        if (door.bounds.contains(pointer.x, pointer.y)) {
-          this.submitDoor(door.choice);
-          return;
-        }
-      }
+      const point = this.cameras.main.getWorldPoint(pointer.x, pointer.y);
+      const rect = this.game.canvas.getBoundingClientRect();
+      const halfW = Math.max(32, 22 * ARENA_WIDTH / rect.width);
+      const halfH = Math.max(32, 22 * ARENA_HEIGHT / rect.height);
+      const door = this.doors
+        .filter(({ bounds }) => Math.abs(point.x - bounds.centerX) <= halfW &&
+          Math.abs(point.y - bounds.centerY) <= halfH)
+        .sort((a, b) => Math.abs(point.y - a.bounds.centerY) - Math.abs(point.y - b.bounds.centerY))[0];
+      if (door) this.submitDoor(door.choice);
     });
     if (!kb) {
       return;
@@ -988,6 +1055,7 @@ export class SideGameScene extends Phaser.Scene {
     // 攻击 (J / 触屏攻击按钮共用): 按下开始蓄力 (符纸形态直接发一发),
     // 松开按蓄力时长结算轻/重击。nowMs 为事件时间戳 (键盘) 或 performance.now() (触屏)。
     const onKeyDownJ = (event: KeyboardEvent): void => {
+      if (event.repeat || this.doorUsed || this.transitioning) return;
       this.keyJDown = true;
       this.pressAttack(event.timeStamp);
     };
@@ -998,7 +1066,7 @@ export class SideGameScene extends Phaser.Scene {
     };
 
     const onKeyDownQ = (event: KeyboardEvent): void => {
-      if (event.repeat) {
+      if (event.repeat || this.doorUsed || this.transitioning) {
         return;
       }
       if (this.activeOverlay !== null || this.physics.world.isPaused || this.gameOverTriggered || this.stageCleared) {
@@ -1008,7 +1076,7 @@ export class SideGameScene extends Phaser.Scene {
     };
 
     const onKeyDownF = (event: KeyboardEvent): void => {
-      if (event.repeat) {
+      if (event.repeat || this.doorUsed || this.transitioning) {
         return;
       }
       if (this.gameOverTriggered || this.stageCleared) {
@@ -1095,6 +1163,7 @@ export class SideGameScene extends Phaser.Scene {
    * 冷却按整段结算: 轻击出完即进冷却, 蓄力段不另起冷却 (重击在松手时再起一次)。 */
   private pressAttack(nowMs: number): void {
     if (
+      this.doorUsed || this.transitioning ||
       this.activeOverlay !== null ||
       this.physics.world.isPaused ||
       this.gameOverTriggered ||
@@ -1132,7 +1201,7 @@ export class SideGameScene extends Phaser.Scene {
       this.jHeld = false;
       return;
     }
-    if (!this.jHeld || this.gameOverTriggered) {
+    if (!this.jHeld || this.gameOverTriggered || this.doorUsed || this.transitioning) {
       this.jHeld = false;
       return;
     }
@@ -1188,6 +1257,7 @@ export class SideGameScene extends Phaser.Scene {
       },
       onSwitchForm: () => {
         if (
+          !this.doorUsed && !this.transitioning &&
           this.activeOverlay === null &&
           !this.physics.world.isPaused &&
           !this.gameOverTriggered &&
@@ -1196,8 +1266,10 @@ export class SideGameScene extends Phaser.Scene {
           this.trySwitchForm();
         }
       },
+      onUseDoor: (choice) => this.submitDoor(choice),
       onOpenShop: () => {
         if (
+          !this.doorUsed && !this.transitioning &&
           this.activeOverlay === null &&
           !this.physics.world.isPaused &&
           !this.gameOverTriggered &&
@@ -1342,8 +1414,9 @@ export class SideGameScene extends Phaser.Scene {
     this.closeResult();
     this.roomGeneration += 1;
 
+    this.buildStreet(template);
     for (const p of template.platforms) {
-      this.addPlatform(p.x, p.y, p.w, p.h);
+      this.addPlatform(p.x, p.y, p.w, p.h, p.solid);
     }
 
     if (template.type === 'shop') {
@@ -1352,15 +1425,29 @@ export class SideGameScene extends Phaser.Scene {
 
     if (template.type === 'chest') {
       // 宝箱本体 (64×48, 中心 (480,476) 落地): 铜钱锚点不动, 铜钱 depth 7 仍在箱前。
-      const chest = this.add.image(480, 476, 'tile_chest').setDepth(4);
+      const chest = this.add.image(720, 348, 'tile_chest').setDepth(4);
       this.roomDecor.push(chest);
     }
 
     this.roomDecor.push(...drawAlleyRoom(this, template, this.roomIndex));
 
     this.resetPlayerForRoom();
-    for (const s of template.spawns) {
-      this.spawnEnemyFromFoot(s.footX, s.surfaceY, s.kind);
+    this.showDoors();
+    for (const spawn of template.spawns) {
+      this.spawnEnemyFromFoot(spawn.footX, spawn.surfaceY, spawn.kind);
+      const enemy = this.enemies.at(-1)!;
+      const support = template.platforms.find((p) => p.y - p.h / 2 === spawn.surfaceY &&
+        Math.abs(p.x - spawn.footX) < p.w / 2);
+      const ground = template.ground.find(([left, right]) => left <= spawn.footX && right > spawn.footX)!;
+      const arena = spawn.kind === 'elite' ? [960, 1600] : spawn.kind === 'boss' ? [1096, 1600] : null;
+      this.encounters.set(enemy, {
+        trigger: arena ? 960 : spawn.footX,
+        range: arena ? 0 : spawn.kind === 'shooter' ? 220 : 144,
+        left: arena?.[0] ?? Math.max(spawn.footX - 160, (support ? support.x - support.w / 2 : ground[0]) + 14),
+        right: arena?.[1] ?? Math.min(spawn.footX + 160, template.width - 256,
+          (support ? support.x + support.w / 2 : ground[1]) - 14),
+        active: false,
+      });
     }
 
     // 模板带的铜钱 (宝箱房) 按现有掉落生命周期生成: 走近即拾取, 换房时未拾取的销毁。
@@ -1379,7 +1466,7 @@ export class SideGameScene extends Phaser.Scene {
       const x = 304 + i * 20;
       this.routeDots.lineStyle(2, i === this.roomIndex ? 0xe8b34b : 0x8fa8c8)
         .strokeRect(x, 27, 8, 8);
-      if (i <= this.roomIndex) this.routeDots.fillStyle(0xe8b34b).fillRect(x + 2, 29, 4, 4);
+      if (i <= this.roomIndex) this.routeDots.fillStyle(i === 2 && this.chain.slots[2].chosen === 0 ? 0x8fa8c8 : 0xe8b34b).fillRect(x + 2, 29, 4, 4);
     }
     this.showRoomBanner(`${this.locationName()} ${this.roomIndex + 1}/6${tip ? ' · ' + tip : ''}`, tip ? 4000 : 1200);
 
@@ -1412,6 +1499,7 @@ export class SideGameScene extends Phaser.Scene {
       this.destroyEnemyUnit(enemy);
     }
     this.enemies = [];
+    this.encounters.clear();
 
     this.clearEnemyBolts();
     this.contactSignals = [];
@@ -1445,6 +1533,7 @@ export class SideGameScene extends Phaser.Scene {
 
     // 可变平台成员全部销毁 (静态体随 GameObject 销毁进 pendingDestroy, 下一步清理)。
     this.platforms.clear(false, true);
+    this.groundGroup.clear(false, true);
 
     for (const decor of this.roomDecor) {
       // Boss 房青烟带循环 tween: 先停 tween 再销毁, 不留挂起的补间指向死对象。
@@ -1465,6 +1554,9 @@ export class SideGameScene extends Phaser.Scene {
       this.hitstopEvent = undefined;
       this.physics.world.resume();
     }
+    this.cameras.main.shakeEffect.reset();
+    this.touchJumpPressed = this.touchRollPressed = this.touchDashPressed = false;
+    this.keyJDown = this.touchJDown = false;
     this.jHeld = false;
     this.jHoldStartMs = 0;
     this.hideChargeBar();
@@ -1512,7 +1604,11 @@ export class SideGameScene extends Phaser.Scene {
     // (dashCleanupPending) 在 clearRoomState 里被取消, 而 body.reset() 不恢复
     // allowGravity; 这里显式恢复, 否则新房里玩家跳起后不再下落。
     body.setAllowGravity(true);
-    body.reset(100, SIDE_GROUND_Y - 22);
+    body.setBoundsRectangle();
+    const [x, y] = this.currentTemplate.entry;
+    body.reset(x, y - 22);
+    this.previousEncounterX = this.furthestX = x;
+    this.setCameraScroll(this.scrollCamera.reset(x, this.currentTemplate.width));
     this.facing = 1;
     this.walkTimer = 0;
     this.walkFrameIndex = 0;
@@ -1547,7 +1643,10 @@ export class SideGameScene extends Phaser.Scene {
     this.destroyBossWarning();
     const dir = enemy.lungeDir;
     const y = SIDE_GROUND_Y - 6;
-    const len = enemy.kind === 'elite' ? Math.round(enemy.speed * 1.8 * SIDE_ELITE_LUNGE_MS / 1000) : 260;
+    let len = enemy.kind === 'elite' ? Math.round(enemy.speed * 1.8 * SIDE_ELITE_LUNGE_MS / 1000) : 260;
+    const encounter = this.encounters.get(enemy);
+    if (encounter) len = Math.min(len, Math.max(0, dir > 0 ?
+      encounter.right - enemy.sprite.x : enemy.sprite.x - encounter.left));
     const x0 = enemy.sprite.x + (enemy.kind === 'elite' ? 0 : dir * 30);
     const line = this.add
       .rectangle(x0 + (dir * len) / 2, y, len, 8, 0xb03a2e)
@@ -1589,8 +1688,8 @@ export class SideGameScene extends Phaser.Scene {
 
   /** 商店房只摆柜台, 不卖货 (购买是切片 (c))。柜台无碰撞体, 不挡移动。 */
   private buildShopCounter(): void {
-    const counter = this.add.image(184, 468, 'tile_counter').setDepth(4);
-    const label = addPixelText(this, 184, 412, '柜台', {
+    const counter = this.add.image(864, 468, 'tile_counter').setDepth(4);
+    const label = addPixelText(this, 864, 412, '柜台', {
       size: 12,
       color: PALETTE.candleLight,
       origin: 0.5,
@@ -1626,8 +1725,6 @@ export class SideGameScene extends Phaser.Scene {
       });
     } else if (this.roomIndex === 1 && this.curse === null) {
       this.openCurseMenu();
-    } else {
-      this.showDoors();
     }
     this.updateHud();
   }
@@ -1635,7 +1732,7 @@ export class SideGameScene extends Phaser.Scene {
   private isNearShopCounter(): boolean {
     return (
       this.currentTemplate.type === 'shop' &&
-      Math.abs(this.player.x - SHOP_COUNTER_X) <= SHOP_COUNTER_INTERACT_RADIUS
+      Math.abs(this.player.x - 864) <= SHOP_COUNTER_INTERACT_RADIUS
     );
   }
 
@@ -1687,21 +1784,21 @@ export class SideGameScene extends Phaser.Scene {
 
     const backdrop = this.add
       .rectangle(ARENA_WIDTH / 2, ARENA_HEIGHT / 2, ARENA_WIDTH, ARENA_HEIGHT, 0x10182b, 0.72)
-      .setDepth(27);
+      .setDepth(27).setScrollFactor(0);
     const panel = this.add
       .rectangle(ARENA_WIDTH / 2, ARENA_HEIGHT / 2, 740, 320, 0x1b2a4a, 0.96)
       .setStrokeStyle(3, 0xc9973f)
-      .setDepth(27);
+      .setDepth(27).setScrollFactor(0);
     const title = addPixelText(this, ARENA_WIDTH / 2, 145, '霉运抉择（三选一）', {
       size: 24,
       color: PALETTE.lanternYellow,
       origin: 0.5,
-    }).setDepth(28);
+    }).setDepth(28).setScrollFactor(0);
     const hint = addPixelText(this, ARENA_WIDTH / 2, 395, '按 1/2/3 或点击选择（整局生效，选完开门）', {
       size: 12,
       color: PALETTE.silverBlue,
       origin: 0.5,
-    }).setDepth(28);
+    }).setDepth(28).setScrollFactor(0);
     this.overlayObjects.push(backdrop, panel, title, hint);
 
     CURSE_ORDER.forEach((curseId, idx) => {
@@ -1711,19 +1808,19 @@ export class SideGameScene extends Phaser.Scene {
       const card = this.add
         .rectangle(cx, cy, 210, 175, 0x2e2118, 0.95)
         .setStrokeStyle(2, def.borderHex)
-        .setDepth(28)
+        .setDepth(28).setScrollFactor(0)
         .setInteractive({ useHandCursor: true });
       const keyTag = addPixelText(this, cx, cy - 66, `[${idx + 1}] ${def.name}`, {
         size: 12,
         color: def.color,
         origin: 0.5,
-      }).setDepth(29);
+      }).setDepth(29).setScrollFactor(0);
       const desc = addPixelText(this, cx, cy + 8, def.desc, {
         size: 12,
         color: PALETTE.candleLight,
         origin: 0.5,
         align: 1,
-      }).setDepth(29);
+      }).setDepth(29).setScrollFactor(0);
       card.on('pointerdown', () => this.selectCurse(curseId));
       this.overlayObjects.push(card, keyTag, desc);
     });
@@ -1740,7 +1837,6 @@ export class SideGameScene extends Phaser.Scene {
     }
     this.closeOverlay();
     playSound('levelUp');
-    this.showDoors();
     this.updateHud();
   }
 
@@ -1870,6 +1966,7 @@ export class SideGameScene extends Phaser.Scene {
       ).setDepth(29);
       this.overlayObjects.push(card, nameText, descText, statusText);
     });
+    for (const object of this.overlayObjects) (object as Phaser.GameObjects.Rectangle).setScrollFactor(0);
   }
 
   private buyShopItem(itemId: ShopItemId): void {
@@ -1906,187 +2003,111 @@ export class SideGameScene extends Phaser.Scene {
     return base + (this.curse === 'treasure_gather' ? 1 : 0);
   }
 
-  private branchRewardLabel(candidate: RoomTemplate): string {
-    if (candidate.type === 'chest') {
-      const total = candidate.coins?.reduce((sum, coin) => sum + this.chestCoinValue(coin.n), 0) ?? 0;
-      return `宝箱 · ${total} 钱`;
-    }
-    const total = candidate.spawns.reduce((sum, spawn) => {
-      const base = roomEnemyBaseCoins(sideEnemyStatsForKind(spawn.kind).coinDrops, candidate.type);
-      return sum + this.enemyCoinValue(base);
-    }, 0);
-    return `战斗 · ${total} 钱`;
-  }
-
-  /** 清房后出门: 门选的是下一个槽位 (§6: 清房 2 → 双门 → 选宝箱门 → 下一间是 chest)。
-   * 下一槽是分支格时两扇 (标两个候选的奖励), 固定格时一扇 (「继续前进」)。
-   * 只在非末槽调用, roomIndex + 1 一定存在。 */
   private showDoors(): void {
-    if (this.doors.length > 0) {
-      return;
-    }
-    const nextSlot = this.chain.slots[this.roomIndex + 1];
-    const defs = nextSlot.slot.kind === 'choice'
-      ? nextSlot.candidates.map((candidate, choice) => ({
-          choice, x: 740 + choice * 90,
-          label: this.branchRewardLabel(candidate),
-        }))
-      : [{ choice: 0, label: '继续前进', x: 785 }];
-    for (const def of defs) {
-      if (nextSlot.slot.kind === 'choice') {
-        const g = this.add.graphics().setDepth(3);
-        if (nextSlot.candidates[def.choice].type === 'chest') {
-          g.fillStyle(0x5a3a22).fillRect(def.x - 20, 345, 40, 6)
-            .fillRect(def.x - 26, 351, 10, 8).fillRect(def.x + 16, 351, 10, 8);
-        } else {
-          g.fillStyle(0x10182b).fillRect(def.x - 32, 345, 64, 8);
-          for (let x = def.x - 28; x < def.x + 28; x += 12) {
-            g.fillStyle(0x2e4a73).fillRect(x, 347, 8, 4);
-          }
-        }
-        this.roomDecor.push(g);
-      }
-      const y = SIDE_GROUND_Y - 45;
-      // 门板像素图 64×96 居中盖在门区上 (depth 6); bg 矩形填充透明 (描边保留,
-      // 金色加粗高亮逻辑不动); 触发区 60×90、中心 740/830、中立间隙 30px 不动。
-      const bg = this.add
-        .rectangle(def.x, y, 60, 90, 0x2e2118, 0)
-        .setStrokeStyle(2, 0xe8b34b)
-        .setDepth(9)
-        .setInteractive({ useHandCursor: true });
-      const img = this.add.image(def.x, y, 'tile_door').setDepth(6);
-      const labelText = addPixelText(this, def.x, y - 58, def.label, {
-        size: 12,
-        color: PALETTE.paperWhite,
-        origin: 0.5,
+    this.doors = this.currentTemplate.doors.map((def, choice) => {
+      const y = def.surfaceY - 48;
+      const locked = this.currentTemplate.type === 'elite';
+      const bg = this.add.rectangle(def.x, y, 64, 96, 0, 0)
+        .setStrokeStyle(2, 0xe8b34b).setDepth(9).setInteractive({ useHandCursor: true });
+      const img = this.add.image(def.x, y, 'tile_door').setDisplaySize(64, 96).setDepth(6);
+      if (def.surfaceY === 436) img.setTint(0xc99c71);
+      const seal = this.add.rectangle(def.x, y, 12, 36, 0xd9a066).setDepth(10).setVisible(locked);
+      const labelX = this.currentTemplate.doors.length === 2 && def.surfaceY === 500 ? def.x + 48 : def.x;
+      const labelText = addPixelText(this, labelX, y - 58, def.label, {
+        size: 12, color: PALETTE.paperWhite, origin: 0.5,
       }).setDepth(10);
-      const zone = this.add.zone(def.x, y, 60, 90);
-      this.physics.add.existing(zone, true);
-      const bounds = new Phaser.Geom.Rectangle(def.x - 30, y - 45, 60, 90);
-      const overlap = this.physics.add.overlap(this.player, zone, () => {
-        this.onDoorOverlap(def.choice);
-      });
-      // 点击不走 bg 自身的 pointerdown: setInteractive 要到下一帧 preUpdate
-      // 才并入输入插件的 _list, 门出现后 1 帧内的点击会被静默丢弃; 点门由
-      // bindInputs 里的场景级 pointerdown 按实时门区统一处理, 门一出现即可点。
-      this.doors.push({
-        choice: def.choice,
-        label: def.label,
-        zone,
-        bg,
-        img,
-        labelText,
-        bounds,
-        overlap,
-        // 门生成时若玩家已在门区内, overlap 须等玩家先离开、再重新进入才启用;
-        // 点击仍可作为显式选择。
-        overlapArmed: !Phaser.Geom.Intersects.RectangleToRectangle(
-          this.bodyBounds(this.player),
-          bounds,
-        ),
-      });
-    }
+      this.roomDecor.push(this.add.image(def.x - 40, y - 28, 'wall_lantern').setDepth(8));
+      return { choice, label: def.label, surfaceY: def.surfaceY, locked, seal, bg, img, labelText,
+        bounds: new Phaser.Geom.Rectangle(def.x - 32, y - 48, 64, 96) };
+    });
   }
 
   private hideDoors(): void {
     for (const door of this.doors) {
-      door.overlap.destroy();
-      door.zone.destroy();
       door.bg.destroy();
       door.img.destroy();
+      door.seal.destroy();
       door.labelText.destroy();
     }
     this.doors = [];
+    this.touchOverlay?.setDoorTarget(null);
     this.doorHintText.setVisible(false);
   }
 
-  private onDoorOverlap(choice: number): void {
-    const door = this.doors.find((d) => d.choice === choice);
-    if (!door || !door.overlapArmed || this.stageCleared || this.gameOverTriggered) {
-      return;
-    }
-    // 双门（choice 格）不靠重叠进门：两扇门紧贴（区 [710,770]/[800,860]），
-    // 走路从左向右必然先撞左门，右门永远走不到。双门只在玩家站进门区后按 E
-    // 确认（见 updateBranchDoorPrompt），重叠回调到此为止；单门（「继续前进」）
-    // 只有一个选择，走路即进保持不变。
-    if (this.doors.length !== 1) {
-      return;
-    }
-    // doorUsed 锁定由 submitDoor 统一判: 被挡下的重叠尝试也要进 submitDoor
-    // 计数 (与点击同帧时, 两次尝试都应被观测到, 只第一次生效)。
-    this.submitDoor(choice);
+  private canUseDoor(door: Door): boolean {
+    const body = this.player.body as Phaser.Physics.Arcade.Body;
+    return body.blocked.down && Math.abs(body.center.x - door.bounds.centerX) <= 28 &&
+      Math.abs(body.bottom - door.surfaceY) <= 12;
   }
 
-  /**
-   * 双门（choice 格）按键确认：每帧按身体盒与门区的严格相交算出玩家正站
-   * 在哪扇门里（两门之间 30px 间隙里哪扇都不是），把那扇门的框加粗描金并
-   * 在其上方显示「按 E 进入」；按 E 提交该门。走路穿过门区本身不触发——
-   * 两扇门紧贴，走路即进会让右门永远到不了。单门（「继续前进」）走路即进，
-   * 不走这里（提示与加粗只在双门时出现）。
-   */
-  private updateBranchDoorPrompt(): void {
-    if (this.doors.length !== 2 || this.stageCleared || this.gameOverTriggered) {
-      this.doorHintText.setVisible(false);
-      for (const door of this.doors) {
-        door.bg.setStrokeStyle(2, 0xe8b34b);
-      }
-      return;
-    }
-    const pBounds = this.bodyBounds(this.player);
-    const active = this.doors.find((d) => rectsStrictlyOverlap(pBounds, d.bounds));
-    for (const door of this.doors) {
-      if (door === active) {
-        door.bg.setStrokeStyle(3, 0xffd34d);
-      } else {
-        door.bg.setStrokeStyle(2, 0xe8b34b);
-      }
-    }
-    if (!active) {
-      this.doorHintText.setVisible(false);
-      return;
-    }
-    this.doorHintText
-      .setPosition(active.bounds.centerX, active.bounds.top - 38)
-      .setVisible(true);
-    if (Phaser.Input.Keyboard.JustDown(this.keyE)) {
-      this.submitDoor(active.choice);
-    }
+  private updateDoorPrompt(): void {
+    const confirm = Phaser.Input.Keyboard.JustDown(this.keyE);
+    const active = this.doors.find((door) => this.canUseDoor(door));
+    for (const door of this.doors) door.bg.setStrokeStyle(door === active ? 3 : 2, 0xe8b34b);
+    this.doorHintText.setVisible(Boolean(active));
+    this.touchOverlay?.setDoorTarget(active && !active.locked ? {
+      x: (active.bounds.centerX - this.cameras.main.scrollX) / ARENA_WIDTH,
+      y: active.bounds.centerY / ARENA_HEIGHT,
+      label: active.label,
+      choice: active.choice,
+    } : null);
+    if (!active) return;
+    this.doorHintText.setText(active.locked ? '封' : '按 E 进入')
+      .setPosition(active.bounds.centerX, active.bounds.top - 28);
+    if (confirm) this.submitDoor(active.choice);
   }
 
-  /**
-   * 选门唯一提交入口: 只写 chosen、置 doorUsed、挂 pendingTransition。
-   * 销毁门、清理旧房、建新房全部推迟到 POST_UPDATE 执行点,
-   * 不在物理回调内销毁任何东西。doorUsed 锁定后重复提交直接返回。
-   */
   private submitDoor(choice: number): void {
-    // 菜单打开期间（霉运/商店）禁止换房：商店房自动清房后已有单门，
-    // 点门区否则会绕过暂停、直接换房并销毁菜单。
-    if (this.activeOverlay !== null) {
-      return;
-    }
     this.doorSubmitAttempts += 1;
-    if (this.doorUsed || this.stageCleared || this.gameOverTriggered) {
-      return;
-    }
-    const nextSlot = this.chain.slots[this.roomIndex + 1];
-    if (nextSlot && nextSlot.slot.kind === 'choice') {
-      nextSlot.chosen = choice;
-    }
+    if (this.activeOverlay || this.doorUsed || this.transitioning || this.stageCleared || this.gameOverTriggered) return;
+    const door = this.doors[choice];
+    const next = this.roomIndex + 1;
+    const slot = this.chain.slots[next];
+    const target = this.currentTemplate.doors[choice]?.target;
+    if (!door || door.locked || !this.canUseDoor(door) || slot?.candidates[choice]?.id !== target) return;
+    slot.chosen = choice;
     this.doorUsed = true;
-    this.pendingTransition = { next: this.roomIndex + 1 };
+    this.touchOverlay?.setDoorTarget(null);
+    this.pendingTransition = { next, confirmedAt: performance.now() };
   }
 
-  /** POST_UPDATE 执行点: 执行挂起的换房 (与 PRE_RENDER/RENDER 钩子不冲突)。 */
   private processPendingTransition(): void {
-    if (!this.pendingTransition) {
+    if (this.gameOverTriggered) return;
+    const now = performance.now();
+    if (this.pendingTransition) {
+      this.doorFade = { next: this.pendingTransition.next, startedAt: this.pendingTransition.confirmedAt, buildMs: null };
+      this.pendingTransition = null;
+      this.physics.world.pause();
+    }
+    const fade = this.doorFade;
+    if (!fade) return;
+
+    const elapsed = now - fade.startedAt;
+    if (fade.buildMs === null) {
+      this.transitionMask.setAlpha(Math.min(1, elapsed / 80));
+      if (elapsed < 80) return;
+      this.enterRoom(fade.next);
+      this.physics.world.pause();
+      fade.buildMs = performance.now() - now;
       return;
     }
-    const next = this.pendingTransition.next;
-    this.pendingTransition = null;
-    if (this.gameOverTriggered || next >= this.chain.slots.length) {
-      return;
+
+    // Keep both fades on the same clock so frame rounding at black
+    // does not accumulate across phases.
+    const fadeInElapsed = elapsed - 80 - fade.buildMs;
+    this.transitionMask.setAlpha(Math.max(0, 1 - fadeInElapsed / 120));
+    if (fadeInElapsed < 120) return;
+    // JustDown clears the recorded edge while leaving the held state intact.
+    // Direction keys can continue immediately. Actions require a fresh press.
+    for (const key of [this.keyE, this.keyK, this.keySpace, this.keyShift, this.keyL]) {
+      Phaser.Input.Keyboard.JustDown(key);
     }
-    this.enterRoom(next);
+    this.touchJumpPressed = this.touchRollPressed = this.touchDashPressed = false;
+    this.touchJDown = false;
+    this.lastDoorTransitionMs = elapsed;
+    this.lastDoorBuildMs = fade.buildMs;
+    this.doorFade = null;
+    this.physics.world.resume();
   }
 
   private releaseSwordAttack(heldMs?: number): void {
@@ -2342,7 +2363,7 @@ export class SideGameScene extends Phaser.Scene {
       if (
         proj.rangeLeft <= 0 ||
         proj.sprite.x < SIDE_WALL_WIDTH ||
-        proj.sprite.x > ARENA_WIDTH - SIDE_WALL_WIDTH
+        proj.sprite.x > this.currentTemplate.width - SIDE_WALL_WIDTH
       ) {
         proj.sprite.destroy();
         this.talismanProjectiles.splice(i, 1);
@@ -2384,7 +2405,7 @@ export class SideGameScene extends Phaser.Scene {
     this.physics.world.pause();
     this.hitstopEvent = this.time.delayedCall(ms, () => {
       this.hitstopEvent = undefined;
-      if (this.scene.isActive() && this.activeOverlay === null) {
+      if (this.scene.isActive() && this.activeOverlay === null && !this.transitioning) {
         this.physics.world.resume();
       }
     });
@@ -2430,11 +2451,19 @@ export class SideGameScene extends Phaser.Scene {
     const ey = Math.min(body.center.y, SIDE_GROUND_Y - 18);
     const dropCount = this.enemyCoinValue(enemy.coinDrops);
     if (enemy.kind === 'boss') {
+      (this.player.body as Phaser.Physics.Arcade.Body).setBoundsRectangle();
       this.lampOil += BOSS_LAMP_OIL_DROP;
       this.demonCore += BOSS_DEMON_CORE_DROP;
     }
     this.destroyEnemyUnit(enemy);
     this.enemies.splice(index, 1);
+    this.encounters.delete(enemy);
+    if (enemy.kind === 'elite' && !this.enemies.some((unit) => unit.kind === 'elite')) {
+      for (const door of this.doors) {
+        door.locked = false;
+        door.seal.setVisible(false);
+      }
+    }
 
     this.kills += 1;
     playSound('kill');
@@ -2700,6 +2729,9 @@ export class SideGameScene extends Phaser.Scene {
     return {
       id: this.runId, seed: this.runSeed >>> 0, won, cause,
       room: `${this.locationName()} ${this.roomIndex + 1}/6`,
+      stageVersion: STAGE_VERSION, slot: this.roomIndex + 1,
+      branch: this.chain.slots[2].chosen,
+      segment: 1 + this.currentTemplate.segments.filter((x) => this.furthestX >= x).length,
       kills: this.kills, coins: this.coins, oil: this.lampOil, core: this.demonCore,
     };
   }
@@ -2716,20 +2748,9 @@ export class SideGameScene extends Phaser.Scene {
       return;
     }
 
-    // 门防误触: 未启用的 overlap 在玩家离开门区后启用 (再重新进入才触发)。
-    for (const door of this.doors) {
-      if (
-        !door.overlapArmed &&
-        !Phaser.Geom.Intersects.RectangleToRectangle(
-          this.bodyBounds(this.player),
-          door.bounds,
-        )
-      ) {
-        door.overlapArmed = true;
-      }
-    }
-
-    this.updateBranchDoorPrompt();
+    if (this.doorUsed || this.transitioning) return;
+    this.updateDoorPrompt();
+    if (this.doorUsed) return; // POST_UPDATE starts the fade before the next physics step.
 
     const dt = Math.min(deltaMs / 1000, 0.05);
     this.swingCooldown = Math.max(0, this.swingCooldown - dt);
@@ -2750,6 +2771,8 @@ export class SideGameScene extends Phaser.Scene {
       (this.keyD.isDown || this.keyRight.isDown ? 1 : 0) -
       (this.keyA.isDown || this.keyLeft.isDown ? 1 : 0);
     const moveInput = Phaser.Math.Clamp(digitalMove + this.touchMoveX, -1, 1);
+    this.setCameraScroll(this.scrollCamera.update(this.player.x, Math.sign(moveInput), this.currentTemplate.width, deltaMs));
+    this.furthestX = Math.max(this.furthestX, this.player.x);
 
     // 触屏边缘标志 (翻滚/疾攻): 与 JustDown 一并读, 读后每帧清掉 (无论是否触发, 不滞留)。
     // 注意 JustDown 是破坏性读取 (读一次即清, 松键时也清): 跳跃的 JustDown
@@ -2815,7 +2838,7 @@ export class SideGameScene extends Phaser.Scene {
       // 换房会让挂起的回调失效 (代次对不上就跳过, 不对新房的敌人做判定)。
       const generation = this.roomGeneration;
       this.events.once(Phaser.Scenes.Events.POST_UPDATE, () => {
-        if (!this.gameOverTriggered && generation === this.roomGeneration) {
+        if (!this.gameOverTriggered && !this.transitioning && generation === this.roomGeneration) {
           this.checkDashHits();
         }
       });
@@ -2994,7 +3017,7 @@ export class SideGameScene extends Phaser.Scene {
         this.hideChargeBar();
       }
       if (
-        (this.keyJ.isDown || this.touchJDown) &&
+        ((this.keyJDown && this.keyJ.isDown) || this.touchJDown) &&
         this.talismanCooldown <= 0 &&
         this.rollTimer <= 0 &&
         this.dashTimer <= 0 &&
@@ -3028,7 +3051,9 @@ export class SideGameScene extends Phaser.Scene {
     this.updatePlayerTexture(moveInput !== 0 && body.blocked.down, dt);
     this.updateTalismanProjectiles(dt);
     if (this.stageCleared) return;
+    this.stepGround(body);
     this.updateEnemies(dt);
+    this.previousEncounterX = body.center.x;
     this.updateEnemyBolts(dt);
     if (this.gameOverTriggered) return;
     this.updateCoinDrops(dt);
@@ -3168,6 +3193,18 @@ export class SideGameScene extends Phaser.Scene {
     const pBounds = this.bodyBounds(this.player);
 
     for (const enemy of this.enemies) {
+      const encounter = this.encounters.get(enemy);
+      if (encounter && !encounter.active) {
+        const playerX = pBounds.centerX;
+        const min = Math.min(this.previousEncounterX, playerX);
+        const max = Math.max(this.previousEncounterX, playerX);
+        if (max < encounter.trigger - encounter.range ||
+            encounter.range > 0 && min > encounter.trigger + encounter.range) continue;
+        encounter.active = true;
+        if (enemy.kind === 'boss') {
+          (this.player.body as Phaser.Physics.Arcade.Body).setBoundsRectangle(this.bossBounds);
+        }
+      }
       enemy.contactCooldown = Math.max(0, enemy.contactCooldown - dt);
 
       // Render-only knockback offset decays back to zero.
@@ -3210,6 +3247,11 @@ export class SideGameScene extends Phaser.Scene {
         }
       } else {
         this.updateEnemyAi(enemy, eBody, dx, dy, dir, dt);
+        if (encounter) {
+          const x = eBody.center.x;
+          eBody.setVelocityX(Phaser.Math.Clamp(eBody.velocity.x,
+            Math.min(0, encounter.left - x) / dt, Math.max(0, encounter.right - x) / dt));
+        }
       }
 
       // 纹理优先级: 受击剪影 > Boss 发弹 > 冲锋 > 蓄势 > 攻击帧 > 行走帧。
@@ -3340,7 +3382,7 @@ export class SideGameScene extends Phaser.Scene {
    */
   private applyEnemySeparation(): void {
     const minWallX = SIDE_WALL_WIDTH + 16;
-    const maxWallX = ARENA_WIDTH - SIDE_WALL_WIDTH - 16;
+    const maxWallX = this.currentTemplate.width - SIDE_WALL_WIDTH - 16;
     for (let pass = 0; pass < 4; pass += 1) {
       let moved = false;
       for (let i = 0; i < this.enemies.length; i += 1) {
@@ -3497,7 +3539,11 @@ export class SideGameScene extends Phaser.Scene {
       }
       enemy.sprite.setFlipX(faceDir < 0);
 
-      if (enemy.aiTimer <= 0 && dist <= SHOOTER_RANGE + 80) {
+      const cameraLeft = this.cameras.main.scrollX;
+      const canFire = this.encounters.has(enemy)
+        ? dist <= 220 && eBody.center.x >= cameraLeft && eBody.center.x <= cameraLeft + ARENA_WIDTH
+        : dist <= SHOOTER_RANGE + 80;
+      if (enemy.aiTimer <= 0 && canFire) {
         enemy.aiTimer = SHOOTER_FIRE_COOLDOWN;
         enemy.attackFlashTimer = 0.14;
         const angle = Math.atan2(this.player.y - eBody.center.y, this.player.x - eBody.center.x);
@@ -3674,7 +3720,7 @@ export class SideGameScene extends Phaser.Scene {
       if (
         bolt.life <= 0 ||
         sx < SIDE_WALL_WIDTH ||
-        sx > ARENA_WIDTH - SIDE_WALL_WIDTH ||
+        sx > this.currentTemplate.width - SIDE_WALL_WIDTH ||
         sy < HUD_HEIGHT ||
         sy > SIDE_GROUND_Y
       ) {

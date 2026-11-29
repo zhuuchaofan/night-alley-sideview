@@ -6,6 +6,10 @@ import type { RoomType } from './rooms.ts';
 export interface DoorDebugInfo {
   choice: number;
   label: string;
+  x: number;
+  y: number;
+  surfaceY: number;
+  locked: boolean;
 }
 
 export interface SideviewDebugState {
@@ -39,6 +43,14 @@ export interface SideviewDebugState {
   chainSignature: string;
   /** 当前房间已出的门 (空 = 未出门)。 */
   doors: DoorDebugInfo[];
+  cameraX?: number;
+  cameraY?: number;
+  parallaxX?: number;
+  mapWidth?: number;
+  transitioning?: boolean;
+  lastDoorTransitionMs?: number;
+  lastDoorBuildMs?: number;
+  bossArenaLocked?: boolean;
   /** 选门是否已提交 (doorUsed 锁定) 与挂起的换房目标 (POST_UPDATE 执行)。 */
   doorUsed: boolean;
   pendingNext: number | null;

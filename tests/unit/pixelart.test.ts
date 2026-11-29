@@ -172,8 +172,10 @@ describe('computePlatformTileLayout', () => {
     expect(computePlatformTileLayout(260).map((seg) => seg.width)).toEqual([64, 64, 64, 4, 64]);
   });
 
-  it('过窄平台抛错 (放不下两端)', () => {
-    expect(() => computePlatformTileLayout(128)).toThrow(RangeError);
+  it('窄平台裁切端盖并拒绝无效宽度', () => {
+    expect(() => computePlatformTileLayout(0)).toThrow(RangeError);
+    expect(computePlatformTileLayout(96).map((seg) => seg.width)).toEqual([48, 48]);
+    expect(computePlatformTileLayout(128).map((seg) => seg.width)).toEqual([64, 64]);
   });
 });
 

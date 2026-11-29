@@ -230,14 +230,19 @@ test('clump: 5 mixed enemies chasing for 15s stay visually separated', async ({ 
   expect(m.maxPairedDrops3s).toBeLessThanOrEqual(5);
 });
 
-test('clump: combat-3 platform enemies chasing for 10s stay visually separated', async ({
+test('clump: back-alley platform enemies chasing for 10s stay visually separated', async ({
   page,
 }) => {
   test.setTimeout(60000);
   await startGame(page, 2002);
   await page.evaluate(() => {
-    window.__SIDEVIEW_DEBUG__?.enterTemplate?.('combat-3');
-    window.__SIDEVIEW_DEBUG__?.setHp(30);
+    const game = window.__SIDEVIEW_DEBUG__!;
+    game.enterTemplate?.('back-alley');
+    game.clearEnemies?.();
+    game.setHp(30);
+    game.teleportPlayer?.(918, 350);
+    game.placeTestEnemy?.('paper', 855, 372);
+    game.placeTestEnemy?.('lantern', 975, 372);
   });
   await page.waitForTimeout(300);
 
@@ -255,24 +260,24 @@ test('clump: combat-3 platform enemies chasing for 10s stay visually separated',
   expect(m.maxPairedDrops3s).toBeLessThanOrEqual(5);
 });
 
-test('combat-3: exit door "继续前进" is not hidden behind a platform', async ({ page }) => {
+test('back-alley: exit door "继续前进" is not hidden behind a platform', async ({ page }) => {
   test.setTimeout(120000);
   await startGame(page, 2003);
   await page.evaluate(() => {
-    window.__SIDEVIEW_DEBUG__?.enterTemplate?.('combat-3');
+    window.__SIDEVIEW_DEBUG__?.enterTemplate?.('back-alley');
   });
   await clearCurrentRoom(page);
 
   const state = await getState(page);
   expect(state.roomCleared).toBe(true);
-  expect(state.doors).toEqual([{ choice: 0, label: '继续前进' }]);
-  await page.screenshot({ path: 'test-results/combat3-door.png' });
+  const template = getTemplateById('back-alley')!;
+  const x = template.width - 128;
+  expect(state.doors).toEqual([{ choice: 0, label: '继续前进', x, y: 452, surfaceY: 500, locked: false }]);
+  await page.evaluate((x) => window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(x - 240, 478), x);
+  await page.screenshot({ path: 'test-results/back-alley-door.png' });
 
-  // 门的几何位置: 单门 x=785, y=SIDE_GROUND_Y-45=455, 60×90; 标牌在门上方 y≈397。
-  const template = getTemplateById('combat-3');
-  expect(template).toBeDefined();
-  const doorRect = { left: 755, right: 815, top: 410, bottom: 500 };
-  const labelRect = { left: 755, right: 815, top: 391, bottom: 403 };
+  const doorRect = { left: x - 32, right: x + 32, top: 404, bottom: 500 };
+  const labelRect = { left: x - 32, right: x + 32, top: 388, bottom: 400 };
   for (const p of template!.platforms) {
     const plat = { left: p.x - p.w / 2, right: p.x + p.w / 2, top: p.y - p.h / 2, bottom: p.y + p.h / 2 };
     const overlapsDoor =
@@ -298,7 +303,10 @@ test('shop: counter has no collision, player walks straight through it', async (
     { timeout: 5000 },
   );
 
-  // 柜台在 x 130–270: 不跳、一直按住 D 走过, 脚底应始终贴地 (bodyBottom≈500)。
+  await page.evaluate(() => window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(750, 478));
+  await page.waitForTimeout(150);
+  await expect.poll(async () => (await getState(page)).bodyBottom).toBe(500);
+  // 柜台中心 x=864，走过柜台时脚底仍贴地。
   let minBodyBottom = 500;
   let maxX = 0;
   await page.keyboard.down('KeyD');
@@ -307,13 +315,13 @@ test('shop: counter has no collision, player walks straight through it', async (
     const s = await getState(page);
     minBodyBottom = Math.min(minBodyBottom, s.bodyBottom);
     maxX = Math.max(maxX, s.x);
-    if (s.x > 400) {
+    if (s.x > 960) {
       break;
     }
     await page.waitForTimeout(50);
   }
   await page.keyboard.up('KeyD');
 
-  expect(maxX).toBeGreaterThan(400);
+  expect(maxX).toBeGreaterThan(960);
   expect(minBodyBottom).toBeGreaterThanOrEqual(497);
 });
