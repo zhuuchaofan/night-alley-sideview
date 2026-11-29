@@ -27,6 +27,7 @@ import {
   mulberry32,
   pickTemplate,
   ROOM_TEMPLATES,
+  templateForSlot,
   TEMPLATES_BY_TYPE,
   type RoomTemplate,
 } from '../../src/game/rooms.ts';
@@ -161,9 +162,9 @@ describe('rooms: handwritten templates', () => {
     }
   });
 
-  it('entrance template spawns 3 demons on the ground', () => {
+  it('entrance template spawns four enemies on the ground', () => {
     const entrance = getTemplateById('entrance-1');
-    expect(entrance?.spawns).toHaveLength(3);
+    expect(entrance?.spawns).toHaveLength(4);
     expect(entrance?.spawns.every((s) => s.surfaceY === 500)).toBe(true);
   });
 
@@ -316,7 +317,7 @@ describe('balance: sideEnemyStatsForKind', () => {
     expect(SIDE_ENEMY_CONTACT_COOLDOWN).toBe(1.75);
 
     const lantern = sideEnemyStatsForKind('lantern');
-    expect(lantern.maxHp).toBe(paper.maxHp);
+    expect(lantern.maxHp).toBe(12);
     expect(lantern.speed).toBe(paper.speed);
     expect(lantern.contactDamage).toBe(1);
     expect(lantern.attackCooldown).toBe(1.75);
@@ -333,7 +334,7 @@ describe('balance: sideEnemyStatsForKind', () => {
     expect(shooter.attackCooldown).toBe(1.75);
 
     const elite = sideEnemyStatsForKind('elite');
-    expect(elite.maxHp).toBe(36);
+    expect(elite.maxHp).toBe(48);
     expect(elite.coinDrops).toBe(3);
     expect(elite.coinDrops).toBe(ELITE_XP_ORBS);
 
@@ -361,4 +362,22 @@ describe('sideFeel: compensateEnemyBodyScale & rectsStrictlyOverlap', () => {
     expect(rectsStrictlyOverlap(a, touching)).toBe(false);
     expect(rectsStrictlyOverlap(a, overlapping)).toBe(true);
   });
+});
+
+it('uses the slot-specific five-enemy formation with legal anchors in each combat template', () => {
+  for (const original of ROOM_TEMPLATES.filter((t) => t.type === 'combat')) {
+    const mandatory = templateForSlot(original, 1);
+    const branch = templateForSlot(original, 2);
+    expect(mandatory.spawns.map(({ kind, footX, surfaceY }) => [kind, footX, surfaceY])).toEqual([
+      ['paper', 300, 500], ['paper', 410, 500], ['lantern', 520, 500],
+      ['swift', 620, 500], ['shooter', 760, 500],
+    ]);
+    expect(branch.spawns.slice(0, 4)).toEqual(original.spawns);
+    expect(branch.spawns[4]).toEqual({ kind: 'lantern', footX: 280, surfaceY: 500 });
+    for (const candidate of [mandatory, branch]) {
+      expect(isRoomSpawnsValid(candidate)).toBe(true);
+      expect(candidate.platforms).toBe(original.platforms);
+      expect(jumpPlan(candidate)).toHaveLength(candidate.platforms.length);
+    }
+  }
 });

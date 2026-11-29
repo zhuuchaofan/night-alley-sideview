@@ -116,10 +116,15 @@ import {
   generateStage,
   getTemplateById,
   resolveTemplate,
+  roomName,
+  templateForSlot,
   type RoomTemplate,
+  type RoomType,
   type StageChain,
 } from '../game/rooms.ts';
 import { consumePendingSeed, newRandomSeed, setPendingSeed } from '../game/seedStore.ts';
+import { emptyMarket, loadMarket, type Outcome } from "../game/nightMarket.ts";
+import { showNightMarket } from '../game/nightMarketPanel.ts';
 import { playSound } from '../game/sound.ts';
 
 interface EnemyUnit {
@@ -147,8 +152,7 @@ interface EnemyUnit {
   recoverTimer: number;
   /** 本次冲撞是否已命中玩家 (play-fix r1: 冲撞每段只扣一次)。 */
   lungeHitDone: boolean;
-  /** 精英预教短冲是否已用过 (play-fix r1: 每只精英只冲一次)。 */
-  eliteLunged: boolean;
+  eliteLunges: number;
   /** Boss 本次蓄势的攻击模式 (play-fix r1: 蓄势开始即定, 预警与实际一致)。 */
   bossAttackMode: 'lunge' | 'bolt';
   /** Boss 发弹帧计时 (纯视觉, updateEnemies 里递减; 仅 Boss 置位)。 */
@@ -176,6 +180,7 @@ interface EnemyBolt {
   vx: number;
   vy: number;
   damage: number;
+  source: EnemyKind;
   life: number;
 }
 
@@ -187,7 +192,15 @@ interface TalismanProjectile {
   damage: number;
 }
 
-type PickupKind = 'coin' | 'oil' | 'core';
+type PickupKind = 'coin' | 'oil';
+
+function roomEnemyBaseCoins(base: number, type: RoomType): number {
+  return (type === 'entrance' || type === 'combat') && base === 1 ? 2 : base;
+}
+
+const ENEMY_NAMES: Record<EnemyKind, string> = {
+  paper: '纸人', lantern: '灯笼', swift: '疾纸人', shooter: '射手', elite: '大魔面', boss: '大心魔',
+};
 
 function enemyTextureKey(kind: EnemyKind): string {
   return `enemy_${kind}`;
@@ -201,6 +214,7 @@ interface CoinDrop {
   /** Non-physics image; the logical position never moves during the scatter. */
   sprite: Phaser.GameObjects.Image;
   kind: PickupKind;
+  value: number;
   logicalX: number;
   logicalY: number;
   scatterVx: number;
@@ -247,6 +261,9 @@ export class SideGameScene extends Phaser.Scene {
   private floatingNumbers: Phaser.GameObjects.BitmapText[] = [];
   private nextEnemyId = 1;
 
+  private runId = '';
+  private marketCleanup?: () => void;
+  private levels = emptyMarket().levels;
   private hp = PLAYER_MAX_HP;
   private maxHp = PLAYER_MAX_HP;
   private kills = 0;
@@ -379,6 +396,7 @@ export class SideGameScene extends Phaser.Scene {
 
   private hpText!: Phaser.GameObjects.BitmapText;
   private enemiesText!: Phaser.GameObjects.BitmapText;
+  private routeDots!: Phaser.GameObjects.Graphics;
   private roomText!: Phaser.GameObjects.BitmapText;
   private coinsText!: Phaser.GameObjects.BitmapText;
   private pickupsHudText!: Phaser.GameObjects.BitmapText;
@@ -390,11 +408,7 @@ export class SideGameScene extends Phaser.Scene {
   private bossBarFill!: Phaser.GameObjects.Rectangle;
   private bossBarLabel!: Phaser.GameObjects.BitmapText;
 
-  private clearGroup!: Phaser.GameObjects.Group;
-  private clearCoinsText!: Phaser.GameObjects.BitmapText;
   /** 修整 S2: 胜利面板两按钮的点击区 (纯视觉按钮, 判定见 bindInputs 的 pointerdown)。 */
-  private clearRetryBounds!: Phaser.Geom.Rectangle;
-  private clearTitleBounds!: Phaser.Geom.Rectangle;
 
   private keyA!: Phaser.Input.Keyboard.Key;
   private keyD!: Phaser.Input.Keyboard.Key;
@@ -415,7 +429,10 @@ export class SideGameScene extends Phaser.Scene {
   }
 
   create(data?: { seed?: number }): void {
+    this.runId = crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('');
+    try { this.levels = loadMarket().levels; } catch { this.levels = emptyMarket().levels; }
     this.resetState();
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.closeResult());
     ensureGameTextures(this);
     buildNightAlleyBackdrop(this, 0, false);
 
@@ -430,7 +447,6 @@ export class SideGameScene extends Phaser.Scene {
     this.createForeground();
     this.createPlayer();
     this.createHud();
-    this.createClearBanner();
     this.createRoomBanner();
     this.bindInputs();
     this.createTouchOverlay();
@@ -525,6 +541,7 @@ export class SideGameScene extends Phaser.Scene {
             hp: e.hp,
             hitFlash: e.flashTimer > 0,
             attackFlash: e.attackFlashTimer > 0,
+            lungeDir: e.lungeDir,
             windup: e.windupTimer > 0,
             lunge: e.lungeTimer > 0,
             recover: e.recoverTimer > 0,
@@ -533,12 +550,18 @@ export class SideGameScene extends Phaser.Scene {
         }),
         contactSignals: this.contactSignals.slice(),
         enemyBoltsAlive: this.enemyBolts.length,
+        boltBoxes: this.enemyBolts.map(({ sprite }) => {
+          const body = sprite.body as Phaser.Physics.Arcade.Body;
+          return { left: body.left, right: body.right, top: body.top, bottom: body.bottom };
+        }),
         coinDropsAlive: this.coinDrops.filter((d) => d.kind === 'coin').length,
         form: this.form,
         maxHp: this.maxHp,
         qHintVisible: Boolean(this.qHintText?.active && this.qHintText.visible),
         shopLastHeal: this.shopLastHeal,
         shopHealLabel: this.shopHealLabel,
+        rollCooldown: this.rollCooldown,
+        heavyDamage: this.getSwordDamage(true),
         bossWarningVisible: this.bossWarningObjs.length > 0,
         velocityX: Math.round((this.player.body as Phaser.Physics.Arcade.Body).velocity.x),
         switchCooldown: Number(this.switchCooldown.toFixed(3)),
@@ -550,8 +573,10 @@ export class SideGameScene extends Phaser.Scene {
         shopPurchased: [...this.shopPurchased],
         lampOil: this.lampOil,
         demonCore: this.demonCore,
+        roomBanner: this.roomBannerText.visible ? this.roomBannerText.text : '',
+        pickups: this.coinDrops.map(({ logicalX: x, logicalY: y, kind, value }) => ({ x, y, kind, value })),
         oilDropsAlive: this.coinDrops.filter((d) => d.kind === 'oil').length,
-        coreDropsAlive: this.coinDrops.filter((d) => d.kind === 'core').length,
+        coreDropsAlive: 0,
         paused: this.physics.world.isPaused,
         swordDamage: this.getSwordDamage(false),
         talismanDamage: this.getTalismanDamage(),
@@ -580,7 +605,7 @@ export class SideGameScene extends Phaser.Scene {
           this.roomCleared = false;
           if (this.stageCleared) {
             this.stageCleared = false;
-            this.clearGroup.setVisible(false);
+            this.closeResult();
           }
           this.hideDoors();
         }
@@ -606,7 +631,7 @@ export class SideGameScene extends Phaser.Scene {
           this.roomCleared = false;
           if (this.stageCleared) {
             this.stageCleared = false;
-            this.clearGroup.setVisible(false);
+            this.closeResult();
           }
           this.hideDoors();
         }
@@ -634,13 +659,18 @@ export class SideGameScene extends Phaser.Scene {
         setPendingSeed(seed);
       },
       // 测试专用: 直接进指定模板的房间 (Arcade 走跳验收用), 不走选门流程。
-      enterTemplate: (templateId: string) => {
+      enterTemplate: (templateId: string, slotIndex?: number) => {
         const template = getTemplateById(templateId);
         if (!template || this.gameOverTriggered) {
           return;
         }
         this.clearRoomState();
-        this.enterRoomWithTemplate(template);
+        if (slotIndex !== undefined && this.chain.slots[slotIndex]) {
+          this.roomIndex = slotIndex;
+          this.enterRoomWithTemplate(templateForSlot(template, slotIndex));
+        } else {
+          this.enterRoomWithTemplate(template);
+        }
         this.updateHud();
       },
       // 测试专用: 把玩家传送到指定位置 (走跳验收用)。
@@ -654,6 +684,24 @@ export class SideGameScene extends Phaser.Scene {
         body.reset(x, y);
         this.wasAirborne = false;
       },
+      captureRoom: () => new Promise<string>((resolve) => {
+        const hidden: Phaser.GameObjects.Components.Visible[] = [];
+        this.events.once(Phaser.Scenes.Events.PRE_RENDER, () => {
+          for (const obj of this.children.list) {
+            const renderable = obj as Phaser.GameObjects.GameObject &
+              Phaser.GameObjects.Components.Visible & Phaser.GameObjects.Components.Depth;
+            if (renderable.visible && (renderable.depth >= 5 || obj === this.player)) {
+              hidden.push(renderable);
+              renderable.setVisible(false);
+            }
+          }
+        });
+        this.game.events.once(Phaser.Core.Events.POST_RENDER, () => {
+          const shot = this.game.canvas.toDataURL();
+          for (const obj of hidden) obj.setVisible(true);
+          resolve(shot);
+        });
+      }),
       // 测试专用: 对当前活动指针做一次 hitTest (诊断点门失效)。
       probeHit: () => {
         const pointer = this.input.activePointer;
@@ -678,8 +726,8 @@ export class SideGameScene extends Phaser.Scene {
     this.coinDrops = [];
     this.damageNumbers = [];
     this.nextEnemyId = 1;
-    this.hp = PLAYER_MAX_HP;
-    this.maxHp = PLAYER_MAX_HP;
+    this.maxHp = PLAYER_MAX_HP + this.levels.health * 5;
+    this.hp = this.maxHp;
     this.kills = 0;
     this.coins = 0;
     this.lampOil = 0;
@@ -846,7 +894,8 @@ export class SideGameScene extends Phaser.Scene {
     }
     this.hpText = addPixelText(this, 16, 22, '', { size: 24, color: PALETTE.paperWhite, origin: [0, 0.5] }).setDepth(21);
     this.enemiesText = addPixelText(this, 186, 22, '', { size: 24, color: PALETTE.oldPaper, origin: [0, 0.5] }).setDepth(21);
-    this.roomText = addPixelText(this, 304, 22, '', { size: 24, color: PALETTE.candleLight, origin: [0, 0.5] }).setDepth(21);
+    this.routeDots = this.add.graphics().setDepth(21);
+    this.roomText = addPixelText(this, 304, 14, '', { size: 24, color: PALETTE.candleLight, origin: [0, 0.5] }).setDepth(21);
     this.coinsText = addPixelText(this, 446, 22, '', { size: 12, color: PALETTE.lanternYellow, origin: [0, 0.5] }).setDepth(21);
     this.pickupsHudText = addPixelText(this, 534, 22, '', { size: 12, color: PALETTE.oldPaper, origin: [0, 0.5] }).setDepth(21);
     this.rollHudText = addPixelText(this, 638, 22, '', { size: 12, color: PALETTE.silverBlue, origin: [0, 0.5] }).setDepth(21);
@@ -873,70 +922,6 @@ export class SideGameScene extends Phaser.Scene {
     })
       .setDepth(22)
       .setVisible(false);
-  }
-
-  private createClearBanner(): void {
-    const panel = this.add
-      .rectangle(ARENA_WIDTH / 2, 250, 480, 260, 0x1b2a4a, 0.95)
-      .setStrokeStyle(3, 0xe8b34b)
-      .setDepth(25);
-    const title = addPixelText(this, ARENA_WIDTH / 2, 165, '守夜成功', {
-      size: 48,
-      color: PALETTE.lanternYellow,
-      origin: 0.5,
-    }).setDepth(26);
-    this.clearCoinsText = addPixelText(this, ARENA_WIDTH / 2, 225, '铜钱总数：0', {
-      size: 24,
-      color: PALETTE.candleLight,
-      origin: 0.5,
-    }).setDepth(26);
-    const hint = addPixelText(this, ARENA_WIDTH / 2, 272, 'R 重试本局 · Esc 返回标题', {
-      size: 24,
-      color: PALETTE.silverBlue,
-      origin: 0.5,
-    }).setDepth(26);
-
-    // 修整 S2: 胜利面板此前只有键盘提示、没有可点按钮, 与结算屏 (GameOverScene)
-    // 同款补两个 (180×48, 与结算屏同坐标, 触屏/鼠标均可点); 面板加高以容纳按钮。
-    // 注意: 按钮不用 setInteractive——进输入插件 _list 会冲掉
-    // waitForDoorsRegistered 的 inputListSize === 门数断言; 改走场景级
-    // pointerdown 按实时坐标判定 (与选门同款入口, 见 bindInputs)。
-    this.clearRetryBounds = new Phaser.Geom.Rectangle(360 - 90, 345 - 24, 180, 48);
-    this.clearTitleBounds = new Phaser.Geom.Rectangle(600 - 90, 345 - 24, 180, 48);
-    const retryBtn = this.createClearBannerButton(360, 345, '再来一局', 0x2e2118, 0xe8b34b);
-    const titleBtn = this.createClearBannerButton(600, 345, '返回标题', 0x10182b, 0x8fa8c8);
-
-    this.clearGroup = this.add.group([
-      panel,
-      title,
-      this.clearCoinsText,
-      hint,
-      ...retryBtn,
-      ...titleBtn,
-    ]);
-    this.clearGroup.setVisible(false);
-  }
-
-  /** 胜利面板按钮外观 (与 GameOverScene.createButton 同款: 180×48)。
-   * 纯视觉对象、不注册输入, 点击走场景级 pointerdown 坐标判定。 */
-  private createClearBannerButton(
-    x: number,
-    y: number,
-    label: string,
-    fillColor: number,
-    borderColor: number,
-  ): Phaser.GameObjects.GameObject[] {
-    const rect = this.add
-      .rectangle(x, y, 180, 48, fillColor)
-      .setStrokeStyle(2, borderColor)
-      .setDepth(26);
-
-    const text = addPixelText(this, x, y, label, {
-      size: 24,
-      color: PALETTE.paperWhite,
-      origin: 0.5,
-    }).setDepth(27);
-    return [rect, text];
   }
 
   /** 房间横幅 (enterRoom 时显示约 1.2s): 「夜巷 2/5 · 战斗 · 铜钱」。 */
@@ -975,17 +960,6 @@ export class SideGameScene extends Phaser.Scene {
     // 门点击统一入口: 按实时门区判定, 不依赖 bg 的 setInteractive 注册时序
     // (见 showDoors)。submitDoor 自带 doorUsed 锁定, 重复点击无效果。
     this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
-      // 修整 S2: 胜利面板两按钮 (同款入口; 按钮本身不注册输入, 见 createClearBanner)。
-      if (this.stageCleared) {
-        if (this.clearRetryBounds.contains(pointer.x, pointer.y)) {
-          this.scene.restart({ seed: this.runSeed });
-          return;
-        }
-        if (this.clearTitleBounds.contains(pointer.x, pointer.y)) {
-          this.scene.start('TitleScene');
-          return;
-        }
-      }
       for (const door of this.doors) {
         if (door.bounds.contains(pointer.x, pointer.y)) {
           this.submitDoor(door.choice);
@@ -1060,20 +1034,10 @@ export class SideGameScene extends Phaser.Scene {
     const onKey2 = (): void => onDigitChoice(1);
     const onKey3 = (): void => onDigitChoice(2);
 
-    const onRestart = (): void => {
-      // 只有整关打通 (stageCleared) 才解锁 R: 同种子重试本局。
-      if (this.stageCleared) {
-        this.scene.restart({ seed: this.runSeed });
-      }
-    };
-
     const onEscape = (): void => {
       if (this.activeOverlay === 'shop') {
         this.closeOverlay();
         return;
-      }
-      if (this.stageCleared) {
-        this.scene.start('TitleScene');
       }
     };
 
@@ -1084,7 +1048,6 @@ export class SideGameScene extends Phaser.Scene {
     kb.on('keydown-ONE', onKey1);
     kb.on('keydown-TWO', onKey2);
     kb.on('keydown-THREE', onKey3);
-    kb.on('keydown-R', onRestart);
     kb.on('keydown-ESC', onEscape);
 
     const cleanup = (): void => {
@@ -1102,7 +1065,6 @@ export class SideGameScene extends Phaser.Scene {
       kb.off('keydown-ONE', onKey1);
       kb.off('keydown-TWO', onKey2);
       kb.off('keydown-THREE', onKey3);
-      kb.off('keydown-R', onRestart);
       kb.off('keydown-ESC', onEscape);
     };
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, cleanup);
@@ -1308,7 +1270,7 @@ export class SideGameScene extends Phaser.Scene {
       speed: cfg.speed,
       contactDamage: cfg.contactDamage,
       attackCooldown: cfg.attackCooldown,
-      coinDrops: cfg.coinDrops,
+      coinDrops: roomEnemyBaseCoins(cfg.coinDrops, this.currentTemplate.type),
       baseScale: cfg.visualScale,
       visualWidth: cfg.visualWidth,
       stunScale: cfg.stunScale,
@@ -1321,7 +1283,7 @@ export class SideGameScene extends Phaser.Scene {
       windupTimer: 0,
       recoverTimer: 0,
       lungeHitDone: false,
-      eliteLunged: false,
+      eliteLunges: 0,
       bossAttackMode: 'lunge',
       boltTimer: 0,
       lungeDir: -1,
@@ -1341,7 +1303,7 @@ export class SideGameScene extends Phaser.Scene {
   /** 销毁一只敌人: 先显式销毁它的 collider, 再销毁 sprite, 不留残留碰撞体。 */
   private destroyEnemyUnit(enemy: EnemyUnit): void {
     // play-fix r1: Boss 死在蓄势里时, 地面预警不能留在场上。
-    if (enemy.kind === 'boss') {
+    if (enemy.kind === 'boss' || enemy.kind === 'elite') {
       this.destroyBossWarning();
     }
     for (const collider of enemy.colliders) {
@@ -1377,7 +1339,7 @@ export class SideGameScene extends Phaser.Scene {
     if (!this.gameOverTriggered) {
       this.setTouchOverlayEnabled(true);
     }
-    this.clearGroup.setVisible(false);
+    this.closeResult();
     this.roomGeneration += 1;
 
     for (const p of template.platforms) {
@@ -1394,7 +1356,7 @@ export class SideGameScene extends Phaser.Scene {
       this.roomDecor.push(chest);
     }
 
-    this.roomDecor.push(...drawAlleyRoom(this, template));
+    this.roomDecor.push(...drawAlleyRoom(this, template, this.roomIndex));
 
     this.resetPlayerForRoom();
     for (const s of template.spawns) {
@@ -1404,18 +1366,22 @@ export class SideGameScene extends Phaser.Scene {
     // 模板带的铜钱 (宝箱房) 按现有掉落生命周期生成: 走近即拾取, 换房时未拾取的销毁。
     if (template.coins) {
       for (const c of template.coins) {
-        for (let i = 0; i < c.n; i += 1) {
-          const coin = this.spawnCoinDrop(c.x + (i - (c.n - 1) / 2) * 12, c.y);
-          if (template.type === 'chest') {
-            coin.setAlpha(i >= c.n - 2 ? 0.92 : 0.32);
-          }
-        }
+        this.spawnCoinDrop(c.x, c.y, 'coin', this.chestCoinValue(c.n));
       }
     }
 
-    this.showRoomBanner(
-      `夜巷 ${this.roomIndex + 1}/${this.chain.slots.length} · ${template.label}`,
-    );
+    const lesson = { entrance: '轻击试探 · 蓄力或切形收尾', combat: '符纸打远 · 翻滚穿弹',
+      elite: '跳开冲撞 · 落地反击' };
+    const tip = template.type === 'entrance' || template.type === 'elite' ? lesson[template.type]
+      : this.roomIndex === 1 ? lesson.combat : '';
+    this.routeDots.clear().fillStyle(0x2e4a73).fillRect(308, 30, 100, 2);
+    for (let i = 0; i < 6; i += 1) {
+      const x = 304 + i * 20;
+      this.routeDots.lineStyle(2, i === this.roomIndex ? 0xe8b34b : 0x8fa8c8)
+        .strokeRect(x, 27, 8, 8);
+      if (i <= this.roomIndex) this.routeDots.fillStyle(0xe8b34b).fillRect(x + 2, 29, 4, 4);
+    }
+    this.showRoomBanner(`${this.locationName()} ${this.roomIndex + 1}/6${tip ? ' · ' + tip : ''}`, tip ? 4000 : 1200);
 
     // play-fix r1: 首房一次近身 Q 提示 (只出现一次, 切形态后消失; 不改房间几何)。
     if (template.id === 'entrance-1' && !this.qHintShown) {
@@ -1581,8 +1547,8 @@ export class SideGameScene extends Phaser.Scene {
     this.destroyBossWarning();
     const dir = enemy.lungeDir;
     const y = SIDE_GROUND_Y - 6;
-    const len = 260;
-    const x0 = enemy.sprite.x + dir * 30;
+    const len = enemy.kind === 'elite' ? Math.round(enemy.speed * 1.8 * SIDE_ELITE_LUNGE_MS / 1000) : 260;
+    const x0 = enemy.sprite.x + (enemy.kind === 'elite' ? 0 : dir * 30);
     const line = this.add
       .rectangle(x0 + (dir * len) / 2, y, len, 8, 0xb03a2e)
       .setDepth(5)
@@ -1609,12 +1575,13 @@ export class SideGameScene extends Phaser.Scene {
     this.bossWarningObjs = [];
   }
 
-  private showRoomBanner(text: string): void {
+  private showRoomBanner(text: string, duration: number): void {
     if (this.roomBannerTimer) {
       this.roomBannerTimer.remove(false);
     }
-    this.roomBannerText.setText(text).setVisible(true);
-    this.roomBannerTimer = this.time.delayedCall(1200, () => {
+    const size = duration === 4000 && this.scale.displaySize.width < 500 ? 36 : 24;
+    this.roomBannerText.setFontSize(size).setText(text).setVisible(true);
+    this.roomBannerTimer = this.time.delayedCall(duration, () => {
       this.roomBannerTimer = undefined;
       this.roomBannerText.setVisible(false);
     });
@@ -1644,11 +1611,20 @@ export class SideGameScene extends Phaser.Scene {
     playSound('levelUp');
     if (this.roomIndex === this.chain.slots.length - 1) {
       this.stageCleared = true;
+      this.player.setVelocity(0, 0);
       this.setTouchOverlayEnabled(false);
       this.clearEnemyBolts();
-      this.clearCoinsText.setText(`铜钱总数：${this.coins}`);
-      this.clearGroup.setVisible(true);
-    } else if (this.currentTemplate.type === 'elite' && this.curse === null) {
+      this.input.keyboard?.resetKeys();
+      this.jHeld = this.keyJDown = this.touchJDown = false;
+      this.attackBufferUntilMs = this.jumpBufferUntilMs = 0;
+      this.updateCoinDrops(0);
+      for (const drop of this.coinDrops) drop.sprite.destroy();
+      this.coinDrops = [];
+      this.marketCleanup = showNightMarket(this.outcome(true, ''), false, (seed, title) => {
+        if (title) this.scene.start('TitleScene');
+        else this.scene.restart({ seed: seed ?? newRandomSeed() });
+      });
+    } else if (this.roomIndex === 1 && this.curse === null) {
       this.openCurseMenu();
     } else {
       this.showDoors();
@@ -1908,8 +1884,8 @@ export class SideGameScene extends Phaser.Scene {
     this.shopPurchased.add(item.id);
     if (item.id === 'heal') {
       // play-fix r1: 记本次实际回血 (不超过上限的部分), 菜单原位显示。
-      this.shopLastHeal = Math.min(10, this.maxHp - this.hp);
-      this.hp = Math.min(this.maxHp, this.hp + 10);
+      this.shopLastHeal = Math.min(6, this.maxHp - this.hp);
+      this.hp = Math.min(this.maxHp, this.hp + 6);
     } else if (item.id === 'sword_up') {
       this.swordDamageBonus += 2;
     } else if (item.id === 'talisman_up') {
@@ -1922,6 +1898,26 @@ export class SideGameScene extends Phaser.Scene {
     this.updateHud();
   }
 
+  private chestCoinValue(base: number): number {
+    return base + (this.curse === 'treasure_gather' ? 3 : 0);
+  }
+
+  private enemyCoinValue(base: number): number {
+    return base + (this.curse === 'treasure_gather' ? 1 : 0);
+  }
+
+  private branchRewardLabel(candidate: RoomTemplate): string {
+    if (candidate.type === 'chest') {
+      const total = candidate.coins?.reduce((sum, coin) => sum + this.chestCoinValue(coin.n), 0) ?? 0;
+      return `宝箱 · ${total} 钱`;
+    }
+    const total = candidate.spawns.reduce((sum, spawn) => {
+      const base = roomEnemyBaseCoins(sideEnemyStatsForKind(spawn.kind).coinDrops, candidate.type);
+      return sum + this.enemyCoinValue(base);
+    }, 0);
+    return `战斗 · ${total} 钱`;
+  }
+
   /** 清房后出门: 门选的是下一个槽位 (§6: 清房 2 → 双门 → 选宝箱门 → 下一间是 chest)。
    * 下一槽是分支格时两扇 (标两个候选的奖励), 固定格时一扇 (「继续前进」)。
    * 只在非末槽调用, roomIndex + 1 一定存在。 */
@@ -1930,14 +1926,26 @@ export class SideGameScene extends Phaser.Scene {
       return;
     }
     const nextSlot = this.chain.slots[this.roomIndex + 1];
-    const defs: { choice: number; label: string; x: number }[] =
-      nextSlot.slot.kind === 'choice'
-        ? [
-            { choice: 0, label: nextSlot.candidates[0].label, x: 740 },
-            { choice: 1, label: nextSlot.candidates[1].label, x: 830 },
-          ]
-        : [{ choice: 0, label: '继续前进', x: 785 }];
+    const defs = nextSlot.slot.kind === 'choice'
+      ? nextSlot.candidates.map((candidate, choice) => ({
+          choice, x: 740 + choice * 90,
+          label: this.branchRewardLabel(candidate),
+        }))
+      : [{ choice: 0, label: '继续前进', x: 785 }];
     for (const def of defs) {
+      if (nextSlot.slot.kind === 'choice') {
+        const g = this.add.graphics().setDepth(3);
+        if (nextSlot.candidates[def.choice].type === 'chest') {
+          g.fillStyle(0x5a3a22).fillRect(def.x - 20, 345, 40, 6)
+            .fillRect(def.x - 26, 351, 10, 8).fillRect(def.x + 16, 351, 10, 8);
+        } else {
+          g.fillStyle(0x10182b).fillRect(def.x - 32, 345, 64, 8);
+          for (let x = def.x - 28; x < def.x + 28; x += 12) {
+            g.fillStyle(0x2e4a73).fillRect(x, 347, 8, 4);
+          }
+        }
+        this.roomDecor.push(g);
+      }
       const y = SIDE_GROUND_Y - 45;
       // 门板像素图 64×96 居中盖在门区上 (depth 6); bg 矩形填充透明 (描边保留,
       // 金色加粗高亮逻辑不动); 触发区 60×90、中心 740/830、中立间隙 30px 不动。
@@ -2187,13 +2195,13 @@ export class SideGameScene extends Phaser.Scene {
   }
 
   private getSwordDamage(isHeavy: boolean): number {
-    const base = (isHeavy ? SIDE_HEAVY_DAMAGE : SIDE_SWING_DAMAGE) + this.swordDamageBonus;
+    const base = (isHeavy ? SIDE_HEAVY_DAMAGE : SIDE_SWING_DAMAGE) + this.levels[isHeavy ? 'heavy' : 'light'] + this.swordDamageBonus;
     const curseMult = this.curse === 'talisman_erode' ? 0.8 : 1;
     return this.roundDmg(base * curseMult * this.getGlobalDamageMult());
   }
 
   private getTalismanDamage(): number {
-    const base = SIDE_TALISMAN_DAMAGE + this.talismanDamageBonus;
+    const base = SIDE_TALISMAN_DAMAGE + this.levels.talisman + this.talismanDamageBonus;
     const curseMult = this.curse === 'talisman_erode' ? 1.5 : 1;
     return this.roundDmg(base * curseMult * this.getGlobalDamageMult());
   }
@@ -2219,7 +2227,7 @@ export class SideGameScene extends Phaser.Scene {
       return;
     }
     this.form = this.form === 'sword' ? 'talisman' : 'sword';
-    this.switchCooldown = SIDE_SWITCH_COOLDOWN;
+    this.switchCooldown = SIDE_SWITCH_COOLDOWN - this.levels.switch * 0.1;
     this.switchVisualTimer = SIDE_SWITCH_VISUAL_DURATION;
     // play-fix r1: 切过形态, 首房 Q 提示即完成使命。
     this.destroyQHint();
@@ -2420,14 +2428,11 @@ export class SideGameScene extends Phaser.Scene {
     const body = enemy.sprite.body as Phaser.Physics.Arcade.Body;
     const ex = body.center.x;
     const ey = Math.min(body.center.y, SIDE_GROUND_Y - 18);
-    const dropCount = enemy.coinDrops + (this.curse === 'treasure_gather' ? 1 : 0);
-    const oilCount =
-      enemy.kind === 'elite'
-        ? ELITE_LAMP_OIL_DROP
-        : enemy.kind === 'boss'
-          ? BOSS_LAMP_OIL_DROP
-          : 0;
-    const coreCount = enemy.kind === 'boss' ? BOSS_DEMON_CORE_DROP : 0;
+    const dropCount = this.enemyCoinValue(enemy.coinDrops);
+    if (enemy.kind === 'boss') {
+      this.lampOil += BOSS_LAMP_OIL_DROP;
+      this.demonCore += BOSS_DEMON_CORE_DROP;
+    }
     this.destroyEnemyUnit(enemy);
     this.enemies.splice(index, 1);
 
@@ -2439,12 +2444,8 @@ export class SideGameScene extends Phaser.Scene {
       const offsetX = dropCount > 1 ? (i - (dropCount - 1) / 2) * 14 : 0;
       this.spawnCoinDrop(ex + offsetX, ey, 'coin');
     }
-    for (let i = 0; i < oilCount; i += 1) {
-      const offsetX = (i - (oilCount - 1) / 2) * 18 - 10;
-      this.spawnCoinDrop(ex + offsetX, ey, 'oil');
-    }
-    for (let i = 0; i < coreCount; i += 1) {
-      this.spawnCoinDrop(ex + 16, ey, 'core');
+    if (enemy.kind === 'elite') {
+      this.spawnCoinDrop(ex - 10, ey, 'oil', ELITE_LAMP_OIL_DROP);
     }
 
     if (this.enemies.length === 0 && !this.roomCleared) {
@@ -2473,7 +2474,7 @@ export class SideGameScene extends Phaser.Scene {
     }
   }
 
-  private spawnCoinDrop(x: number, y: number, kind: PickupKind = 'coin'): Phaser.GameObjects.Image {
+  private spawnCoinDrop(x: number, y: number, kind: PickupKind = 'coin', value = 1): Phaser.GameObjects.Image {
     // Render-only scatter: the logical position stays at the drop point
     // (enemy feet) and only the visual arc moves, decaying back to zero.
     const scatter = computeSideCoinScatterVelocity();
@@ -2484,12 +2485,11 @@ export class SideGameScene extends Phaser.Scene {
       .setDepth(7);
     if (kind === 'oil') {
       coin.setTint(0xe8b34b);
-    } else if (kind === 'core') {
-      coin.setTint(0xb03a2e);
     }
     this.coinDrops.push({
       sprite: coin,
       kind,
+      value,
       logicalX: x,
       logicalY: y + 10,
       scatterVx: scatter.vx,
@@ -2646,11 +2646,15 @@ export class SideGameScene extends Phaser.Scene {
     this.chargeLabel.setVisible(false);
   }
 
+  private locationName(): string {
+    return this.roomIndex === 1 ? '杂货巷' : roomName(this.currentTemplate);
+  }
+
   private updateHud(): void {
     this.hpText.setText(`生命：${this.hp}/${this.maxHp}`);
     this.enemiesText.setText(`心魔：${this.enemies.length}`);
     if (this.chain) {
-      this.roomText.setText(`夜巷 ${this.roomIndex + 1}/${this.chain.slots.length}`);
+      this.roomText.setText(`${this.locationName()} ${this.roomIndex + 1}/6`);
     }
     this.coinsText.setText(`铜钱：${this.coins}`);
     this.pickupsHudText.setText(`油：${this.lampOil} 核：${this.demonCore}`);
@@ -2685,26 +2689,30 @@ export class SideGameScene extends Phaser.Scene {
       this.bossBarFill.setVisible(false);
       this.bossBarLabel.setVisible(false);
     }
-    if (this.roomCleared) {
-      this.clearCoinsText.setText(`铜钱总数：${this.coins}`);
-    }
   }
 
-  private triggerGameOver(): void {
-    if (this.gameOverTriggered) {
-      return;
-    }
+  private closeResult(): void {
+    this.marketCleanup?.();
+    this.marketCleanup = undefined;
+  }
+
+  private outcome(won: boolean, cause: string): Outcome {
+    return {
+      id: this.runId, seed: this.runSeed >>> 0, won, cause,
+      room: `${this.locationName()} ${this.roomIndex + 1}/6`,
+      kills: this.kills, coins: this.coins, oil: this.lampOil, core: this.demonCore,
+    };
+  }
+
+  private triggerGameOver(cause = '未知'): void {
+    if (this.gameOverTriggered || this.stageCleared) return;
     this.gameOverTriggered = true;
     this.setTouchOverlayEnabled(false);
-    this.scene.start('GameOverScene', {
-      kills: this.kills,
-      coins: this.coins,
-      seed: this.runSeed,
-    });
+    this.scene.start('GameOverScene', { result: this.outcome(false, cause) });
   }
 
   override update(_time: number, deltaMs: number): void {
-    if (this.gameOverTriggered || this.physics.world.isPaused) {
+    if (this.stageCleared || this.gameOverTriggered || this.physics.world.isPaused) {
       return;
     }
 
@@ -2829,7 +2837,7 @@ export class SideGameScene extends Phaser.Scene {
       }
       this.rollDir = this.facing;
       this.rollTimer = SIDE_ROLL_DURATION;
-      this.rollCooldown = SIDE_ROLL_COOLDOWN;
+      this.rollCooldown = SIDE_ROLL_COOLDOWN - this.levels.roll * 0.25;
       this.cancelSquash();
     }
 
@@ -3019,8 +3027,10 @@ export class SideGameScene extends Phaser.Scene {
     this.updateDamageNumbers(dt);
     this.updatePlayerTexture(moveInput !== 0 && body.blocked.down, dt);
     this.updateTalismanProjectiles(dt);
+    if (this.stageCleared) return;
     this.updateEnemies(dt);
     this.updateEnemyBolts(dt);
+    if (this.gameOverTriggered) return;
     this.updateCoinDrops(dt);
     this.updateShopPrompt();
     this.updateHud();
@@ -3311,7 +3321,8 @@ export class SideGameScene extends Phaser.Scene {
         if (enemy.kind === 'boss') {
           enemy.lungeHitDone = true;
         }
-        this.applyPlayerDamage(this.getEnemyContactDamage(enemy.contactDamage));
+        this.applyPlayerDamage(this.getEnemyContactDamage(enemy.contactDamage),
+          `${ENEMY_NAMES[enemy.kind]}·${enemy.lungeTimer > 0 ? '冲撞' : '接触'}`);
         if (this.gameOverTriggered) {
           return;
         }
@@ -3496,6 +3507,7 @@ export class SideGameScene extends Phaser.Scene {
           Math.cos(angle) * SHOOTER_BOLT_SPEED,
           Math.sin(angle) * SHOOTER_BOLT_SPEED,
           SHOOTER_BOLT_DAMAGE,
+          enemy.kind,
         );
       }
       return;
@@ -3551,6 +3563,7 @@ export class SideGameScene extends Phaser.Scene {
                 Math.cos(a) * (SHOOTER_BOLT_SPEED * 1.2),
                 Math.sin(a) * (SHOOTER_BOLT_SPEED * 1.2),
                 1,
+                enemy.kind,
               );
             }
             // 发弹帧 (纯视觉计时器, updateEnemies 里递减)。
@@ -3589,11 +3602,9 @@ export class SideGameScene extends Phaser.Scene {
     }
 
     if (enemy.kind === 'elite') {
-      // play-fix r1: 精英预教——每只大魔面一生冲一次短冲 + 收招, 作 Boss 冲撞的预教。
-      // 只加行为, 不动精英数值 (接触伤害仍 1/1.75s, 冲撞本身不另扣血)。
-      enemy.aiTimer = Math.max(0, enemy.aiTimer - dt);
       if (enemy.recoverTimer > 0) {
         enemy.recoverTimer = Math.max(0, enemy.recoverTimer - dt);
+        if (enemy.recoverTimer === 0) enemy.aiTimer = 2;
         eBody.setVelocityX(0);
         enemy.sprite.setFlipX(faceDir < 0);
         return;
@@ -3617,13 +3628,15 @@ export class SideGameScene extends Phaser.Scene {
         enemy.sprite.setFlipX(faceDir < 0);
         if (enemy.windupTimer === 0) {
           enemy.lungeTimer = SIDE_ELITE_LUNGE_MS / 1000;
-          enemy.lungeDir = faceDir;
-          enemy.aiTimer = 2.5;
+          this.destroyBossWarning();
         }
         return;
       }
-      if (!enemy.eliteLunged && enemy.aiTimer <= 0 && Math.abs(dx) < 180 && Math.abs(dy) < 48) {
-        enemy.eliteLunged = true;
+      enemy.aiTimer = Math.max(0, enemy.aiTimer - dt);
+      if (enemy.eliteLunges < 2 && enemy.aiTimer <= 0 && Math.abs(dx) < 180 && Math.abs(dy) < 48) {
+        enemy.eliteLunges += 1;
+        enemy.lungeDir = faceDir;
+        this.showBossWarning(enemy);
         enemy.windupTimer = SIDE_ELITE_LUNGE_WINDUP_MS / 1000;
         eBody.setVelocityX(0);
         return;
@@ -3639,13 +3652,13 @@ export class SideGameScene extends Phaser.Scene {
     }
   }
 
-  private spawnEnemyBolt(x: number, y: number, vx: number, vy: number, damage: number): void {
+  private spawnEnemyBolt(x: number, y: number, vx: number, vy: number, damage: number, source: EnemyKind): void {
     const sprite = this.physics.add.sprite(x, y, 'enemy_bolt').setDepth(9);
     const body = sprite.body as Phaser.Physics.Arcade.Body;
     body.setAllowGravity(false);
     body.setSize(12, 12).setOffset(26, 26);
     body.setVelocity(vx, vy);
-    this.enemyBolts.push({ sprite, vx, vy, damage, life: 4.5 });
+    this.enemyBolts.push({ sprite, vx, vy, damage, source, life: 4.5 });
   }
 
   private updateEnemyBolts(dt: number): void {
@@ -3676,7 +3689,7 @@ export class SideGameScene extends Phaser.Scene {
         const dmg = bolt.damage;
         bolt.sprite.destroy();
         this.enemyBolts.splice(i, 1);
-        this.applyPlayerDamage(dmg);
+        this.applyPlayerDamage(dmg, `${ENEMY_NAMES[bolt.source]}·敌弹`);
         if (this.gameOverTriggered) {
           return;
         }
@@ -3699,7 +3712,8 @@ export class SideGameScene extends Phaser.Scene {
     }
   }
 
-  private applyPlayerDamage(amount: number): void {
+  private applyPlayerDamage(amount: number, cause: string): void {
+    if (this.stageCleared || this.gameOverTriggered) return;
     this.hp = Math.max(0, this.hp - amount);
     this.playerFlashTimer = 0.14;
     this.screenFlash.setAlpha(0.32);
@@ -3715,7 +3729,7 @@ export class SideGameScene extends Phaser.Scene {
     playSound('hurt');
 
     if (this.hp <= 0) {
-      this.triggerGameOver();
+      this.triggerGameOver(cause);
     }
   }
 
@@ -3746,11 +3760,9 @@ export class SideGameScene extends Phaser.Scene {
         drop.sprite.destroy();
         this.coinDrops.splice(i, 1);
         if (drop.kind === 'coin') {
-          this.coins += 1;
-        } else if (drop.kind === 'oil') {
-          this.lampOil += 1;
+          this.coins += drop.value;
         } else {
-          this.demonCore += 1;
+          this.lampOil += drop.value;
         }
       }
     }

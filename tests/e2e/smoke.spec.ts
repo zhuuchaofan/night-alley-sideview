@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { chainSignature, generateStage } from '../../src/game/rooms.ts';
-import { clearStage, getState, startGame } from './helpers.ts';
+import { pressKey, clearStage, getState, startGame } from './helpers.ts';
 
 test.describe('Night Alley Sideview Smoke', () => {
   test.beforeEach(async ({ page }) => {
@@ -34,8 +34,8 @@ test.describe('Night Alley Sideview Smoke', () => {
     });
     const before = await getState(page);
     expect(before.hp).toBe(30);
-    // The entrance room spawns 3 demons (S2 slice (a) template).
-    expect(before.enemiesAlive).toBe(3);
+    // The entrance room spawns three paper demons and one lantern.
+    expect(before.enemiesAlive).toBe(4);
 
     await page.keyboard.down('KeyD');
     await page.waitForTimeout(500);
@@ -52,9 +52,9 @@ test.describe('Night Alley Sideview Smoke', () => {
       window.__SIDEVIEW_DEBUG__?.spawnEnemyNearPlayer();
     });
 
-    await page.keyboard.press('KeyJ');
+    await pressKey(page, 'KeyJ');
     await page.waitForTimeout(320);
-    await page.keyboard.press('KeyJ');
+    await pressKey(page, 'KeyJ');
 
     await page.waitForFunction(
       () => (window.__SIDEVIEW_DEBUG__?.getState().kills ?? 0) >= 1,
@@ -80,7 +80,7 @@ test.describe('Night Alley Sideview Smoke', () => {
       await page.evaluate(() => {
         window.__SIDEVIEW_DEBUG__?.spawnEnemyNearPlayer();
       });
-      await page.keyboard.press('KeyJ');
+      await pressKey(page, 'KeyJ');
       await page.waitForTimeout(320);
     }
     const afterHit = await getState(page);
@@ -96,7 +96,7 @@ test.describe('Night Alley Sideview Smoke', () => {
       await page.evaluate(() => {
         window.__SIDEVIEW_DEBUG__?.spawnEnemyNearPlayer();
       });
-      await page.keyboard.press('KeyJ');
+      await pressKey(page, 'KeyJ');
       await page.waitForTimeout(320);
     }
     const afterKill = await getState(page);
@@ -168,7 +168,7 @@ test.describe('Night Alley Sideview Smoke', () => {
     const cleared = await getState(page);
     expect(cleared.stageCleared).toBe(true);
 
-    await page.keyboard.press('KeyR');
+    await pressKey(page, 'KeyR');
     // Wait for post-restart state, not just the scene key: the scene is
     // SideGameScene both before and after the restart, so the key alone
     // cannot tell them apart (kills reset to 0 only on restart).
@@ -181,7 +181,7 @@ test.describe('Night Alley Sideview Smoke', () => {
           s.roomCleared === false &&
           s.stageCleared === false &&
           s.roomIndex === 0 &&
-          s.enemiesAlive === 3
+          s.enemiesAlive === 4
         );
       },
       undefined,
@@ -191,8 +191,10 @@ test.describe('Night Alley Sideview Smoke', () => {
     expect(state.scene).toBe('SideGameScene');
     expect(state.kills).toBe(0);
     expect(state.hp).toBe(30);
-    expect(state.enemiesAlive).toBe(3);
+    expect(state.enemiesAlive).toBe(4);
     expect(state.seed).toBe(cleared.seed);
+    expect(state.curse).toBeNull();
+    expect(state.shopPurchased).toEqual([]);
     // Same seed, fresh chain: the branch choice resets to null.
     expect(state.chainSignature).toBe(chainSignature(generateStage(cleared.seed)));
   });
@@ -202,7 +204,7 @@ test.describe('Night Alley Sideview Smoke', () => {
     await startGame(page);
     await clearStage(page);
 
-    await page.keyboard.press('Escape');
+    await pressKey(page, 'Escape');
     await page.waitForFunction(() => window.__SIDEVIEW_DEBUG__?.getState().scene === 'TitleScene');
     const state = await getState(page);
     expect(state.scene).toBe('TitleScene');

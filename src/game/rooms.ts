@@ -239,9 +239,10 @@ export const ROOM_TEMPLATES: RoomTemplate[] = [
       { x: 520, y: 372, w: 220, h: 16 },
     ],
     spawns: [
-      { kind: 'paper', footX: 480, surfaceY: 500 },
-      { kind: 'paper', footX: 580, surfaceY: 500 },
-      { kind: 'paper', footX: 700, surfaceY: 500 },
+      { kind: 'paper', footX: 350, surfaceY: 500 },
+      { kind: 'paper', footX: 650, surfaceY: 500 },
+      { kind: 'paper', footX: 800, surfaceY: 500 },
+      { kind: 'lantern', footX: 720, surfaceY: 500 },
     ],
   },
   {
@@ -304,7 +305,7 @@ export const ROOM_TEMPLATES: RoomTemplate[] = [
       { x: 560, y: 380, w: 240, h: 16 },
     ],
     spawns: [],
-    coins: [{ x: 480, y: 470, n: 5 }],
+    coins: [{ x: 480, y: 470, n: 6 }],
   },
   {
     id: 'shop-1',
@@ -327,8 +328,7 @@ export const ROOM_TEMPLATES: RoomTemplate[] = [
     ],
     spawns: [
       { kind: 'elite', footX: 620, surfaceY: 500 },
-      { kind: 'paper', footX: 460, surfaceY: 500 },
-      { kind: 'lantern', footX: 780, surfaceY: 500 },
+      { kind: 'lantern', footX: 400, surfaceY: 500 },
     ],
   },
   {
@@ -417,19 +417,20 @@ export const STAGE_SKELETON: StageSlot[] = [
  */
 export function generateStage(seed: number): StageChain {
   const rng = mulberry32(seed);
-  const slots: SlotInstance[] = STAGE_SKELETON.map((slot) => {
+  const slots: SlotInstance[] = STAGE_SKELETON.map((slot, index) => {
+    const pick = (type: RoomType) => templateForSlot(pickTemplate(TEMPLATES_BY_TYPE[type], rng), index);
     if (slot.kind === 'fixed') {
       return {
         slot,
-        candidates: [pickTemplate(TEMPLATES_BY_TYPE[slot.type], rng)],
+        candidates: [pick(slot.type)],
         chosen: 0 as number | null,
       };
     }
     return {
       slot,
       candidates: [
-        pickTemplate(TEMPLATES_BY_TYPE[slot.options[0]], rng),
-        pickTemplate(TEMPLATES_BY_TYPE[slot.options[1]], rng),
+        pick(slot.options[0]),
+        pick(slot.options[1]),
       ],
       chosen: null as number | null,
     };
@@ -451,4 +452,24 @@ export function chainSignature(chain: StageChain): string {
       return `${kind}:${cands}:${chosen}`;
     })
     .join('|');
+}
+
+/** Combat templates share platforms and seed selection across the two slots. */
+export function templateForSlot(template: RoomTemplate, index: number): RoomTemplate {
+  if (template.type !== 'combat') return template;
+  const spawns: SpawnDef[] = index === 1 ? [
+    { kind: 'paper', footX: 300, surfaceY: SIDE_GROUND_Y },
+    { kind: 'paper', footX: 410, surfaceY: SIDE_GROUND_Y },
+    { kind: 'lantern', footX: 520, surfaceY: SIDE_GROUND_Y },
+    { kind: 'swift', footX: 620, surfaceY: SIDE_GROUND_Y },
+    { kind: 'shooter', footX: 760, surfaceY: SIDE_GROUND_Y },
+  ] : [...template.spawns, { kind: 'lantern', footX: 280, surfaceY: SIDE_GROUND_Y }];
+  return { ...template, spawns };
+}
+
+export function roomName(template: RoomTemplate): string {
+  return {
+    entrance: '巷口', combat: '后巷', chest: '金箱',
+    shop: '药铺', elite: '魔面坛', boss: '祠堂',
+  }[template.type];
 }

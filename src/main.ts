@@ -1,3 +1,4 @@
+import './game/nightMarket.css';
 import Phaser from 'phaser';
 import { ARENA_HEIGHT, ARENA_WIDTH, SIDE_GRAVITY } from './game/balance.ts';
 import { bindSoundToggle } from './game/bgm.ts';

@@ -1,0 +1,69 @@
+.night-market-panel {
+  position: fixed;
+  z-index: 30;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  width: min(94vw, 740px);
+  max-height: 94dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  color: #fbf6e9;
+  background: #10182b;
+  border: 2px solid #8a5a33;
+  padding: 16px;
+  font: 16px/1.5 monospace;
+}
+.night-market-panel h1 {
+  color: #e8b34b;
+  font-size: 24px;
+  margin-bottom: 8px;
+}
+.night-market-panel h2 { font-size: 16px; }
+.night-market-panel p { margin-bottom: 6px; }
+.night-market-panel footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+.night-market-panel button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 4px 10px;
+  border: 2px solid #c9973f;
+  background: #2e2118;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.night-market-panel button:focus-visible { outline: 2px solid #fbf6e9; outline-offset: 2px; }
+.night-market-panel button:disabled { color: #8fa8c8; border-color: #2e4a73; cursor: default; }
+.night-market-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.night-market-grid article {
+  display: grid;
+  gap: 4px;
+  align-content: space-between;
+  padding: 8px;
+  border: 2px solid #2e4a73;
+  background: #1b2a4a;
+}
+@media (max-width: 520px) {
+  .night-market-grid { grid-template-columns: 1fr; }
+}
+
+.night-market-panel canvas {
+  image-rendering: pixelated;
+  vertical-align: middle;
+}
+.night-market-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

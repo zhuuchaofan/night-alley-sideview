@@ -88,6 +88,7 @@ export interface SideviewDebugState {
     windup?: boolean;
     /** play-fix r1: 是否处于冲撞中 / 收招窗口中。 */
     lunge?: boolean;
+    lungeDir?: 1 | -1;
     recover?: boolean;
     knockX?: number;
   }[];
@@ -95,6 +96,7 @@ export interface SideviewDebugState {
   contactSignals?: { enemyId: number; timeMs: number }[];
   /** 场上敌方射弹数。 */
   enemyBoltsAlive?: number;
+  boltBoxes?: { left: number; right: number; top: number; bottom: number }[];
   /** 场上未拾取的铜钱数。 */
   coinDropsAlive?: number;
   /** S2 (c) 双形态、霉运、商店、灯油/心魔核调试字段。 */
@@ -128,6 +130,10 @@ export interface SideviewDebugState {
   /** 修整 S1: 买药卡片实际渲染的状态文案 (如「已购 回血+5」)。 */
   shopHealLabel?: string | null;
   bossWarningVisible?: boolean;
+  roomBanner?: string;
+  pickups?: { x: number; y: number; kind: 'coin' | 'oil'; value: number }[];
+  heavyDamage?: number;
+  rollCooldown?: number;
 }
 
 export type SceneSideviewDebugState = Omit<SideviewDebugState, 'soundMuted' | 'bgmStarted'>;
@@ -139,7 +145,7 @@ export interface SideviewDebugHook {
   setCoins?(coins: number): void;
   setSeed(seed: number): void;
   /** 测试专用: 直接进指定模板的房间 (走跳验收用), 不走选门流程。 */
-  enterTemplate?(templateId: string): void;
+  enterTemplate?(templateId: string, slotIndex?: number): void;
   /** 测试专用: 把玩家传送到指定位置 (走跳验收用)。 */
   teleportPlayer?(x: number, y: number): void;
   /** 测试专用: 清空场上敌人 (接触距离回归测试用)。 */
@@ -147,6 +153,7 @@ export interface SideviewDebugHook {
   /** 测试专用: 在指定位置生成/定住测试敌人 (接触距离回归测试用)。 */
   placeTestEnemy?(kind: EnemyKind, footX: number, surfaceY: number, frozen?: boolean): void;
   /** 测试专用: 对当前活动指针做一次 hitTest, 返回指针游戏坐标与命中对象。 */
+  captureRoom?(): Promise<string>;
   probeHit?(): { px: number; py: number; over: string[]; listSize: number };
 }
 
@@ -156,10 +163,11 @@ export interface SceneSideviewDebugHook {
   setHp(hp: number): void;
   setCoins?(coins: number): void;
   setSeed(seed: number): void;
-  enterTemplate?(templateId: string): void;
+  enterTemplate?(templateId: string, slotIndex?: number): void;
   teleportPlayer?(x: number, y: number): void;
   clearEnemies?(): void;
   placeTestEnemy?(kind: EnemyKind, footX: number, surfaceY: number, frozen?: boolean): void;
+  captureRoom?(): Promise<string>;
   probeHit?(): { px: number; py: number; over: string[]; listSize: number };
 }
 

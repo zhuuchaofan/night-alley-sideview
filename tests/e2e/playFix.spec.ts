@@ -1,6 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
 import {
-  clickGamePoint,
   getState,
   pressKey,
   startGame,
@@ -16,7 +15,7 @@ async function setupFrozenElite(page: Page): Promise<void> {
     window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(220, 478);
     window.__SIDEVIEW_DEBUG__?.placeTestEnemy?.('elite', 270, 500, true);
   });
-  expect((await getState(page)).enemyInfos?.[0].hp).toBe(36);
+  expect((await getState(page)).enemyInfos?.[0].hp).toBe(48);
 }
 
 test.describe('play-fix r1: 挥剑出手与衔接', () => {
@@ -30,7 +29,7 @@ test.describe('play-fix r1: 挥剑出手与衔接', () => {
           const t0 = performance.now();
           const timeout = setTimeout(() => resolve(-1), 2000);
           const check = (): void => {
-            if (window.__SIDEVIEW_DEBUG__?.getState().enemyInfos?.[0].hp === 30) {
+            if (window.__SIDEVIEW_DEBUG__?.getState().enemyInfos?.[0].hp === 42) {
               clearTimeout(timeout);
               resolve(performance.now() - t0);
             } else {
@@ -56,7 +55,7 @@ test.describe('play-fix r1: 挥剑出手与衔接', () => {
     await page.keyboard.up('KeyJ');
     await page.waitForTimeout(300);
     const after = await getState(page);
-    expect(after.enemyInfos?.[0].hp).toBe(18);
+    expect(after.enemyInfos?.[0].hp).toBe(30);
     expect(after.heavyShakesApplied).toBeGreaterThan(before.heavyShakesApplied);
   });
 
@@ -96,7 +95,7 @@ test.describe('play-fix r1: 挥剑出手与衔接', () => {
       window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(220, 478);
       window.__SIDEVIEW_DEBUG__?.placeTestEnemy?.('elite', 360, 500, true);
     });
-    expect((await getState(page)).enemyInfos?.[0].hp).toBe(36);
+    expect((await getState(page)).enemyInfos?.[0].hp).toBe(48);
     // 翻滚 0.3s (约 96px, 停在精英身前): 滚中短按 J (100ms 按住后松开),
     // 松手时轻击未出、须保留待发, 滚完出轻击。
     await page.keyboard.down('Shift');
@@ -104,12 +103,12 @@ test.describe('play-fix r1: 挥剑出手与衔接', () => {
     await pressKey(page, 'KeyJ');
     await page.keyboard.up('Shift');
     await page.waitForFunction(
-      () => (window.__SIDEVIEW_DEBUG__?.getState().enemyInfos?.[0].hp ?? 36) <= 30,
+      () => (window.__SIDEVIEW_DEBUG__?.getState().enemyInfos?.[0].hp ?? 48) <= 42,
       undefined,
       { timeout: 2000 },
     );
     const after = await getState(page);
-    expect(after.enemyInfos?.[0].hp).toBe(30);
+    expect(after.enemyInfos?.[0].hp).toBe(42);
     expect(after.damageNumbersShown).toBeGreaterThan(0);
   });
 
@@ -121,19 +120,19 @@ test.describe('play-fix r1: 挥剑出手与衔接', () => {
       window.__SIDEVIEW_DEBUG__?.placeTestEnemy?.('elite', 360, 500, true);
     });
     const before = await getState(page);
-    expect(before.enemyInfos?.[0].hp).toBe(36);
+    expect(before.enemyInfos?.[0].hp).toBe(48);
     // 翻滚 0.3s: 滚中按下 J 并一直按住到滚完后 300ms——期间不得自动补刀。
     await page.keyboard.down('Shift');
     await page.waitForTimeout(100);
     await page.keyboard.down('KeyJ');
     await page.waitForTimeout(500);
     await page.keyboard.up('Shift');
-    expect((await getState(page)).enemyInfos?.[0].hp).toBe(36);
+    expect((await getState(page)).enemyInfos?.[0].hp).toBe(48);
     // 按住总计约 500ms (≥450ms 蓄力): 松手只结算一记重击 12, 不是轻 6 + 重 12。
     await page.keyboard.up('KeyJ');
     await page.waitForTimeout(300);
     const after = await getState(page);
-    expect(after.enemyInfos?.[0].hp).toBe(24);
+    expect(after.enemyInfos?.[0].hp).toBe(36);
     expect(after.heavyShakesApplied).toBeGreaterThan(before.heavyShakesApplied);
   });
 
@@ -148,7 +147,7 @@ test.describe('play-fix r1: 挥剑出手与衔接', () => {
       window.__SIDEVIEW_DEBUG__?.placeTestEnemy?.('elite', 390, 500, true);
     });
     const before = await getState(page);
-    expect(before.enemyInfos?.[0].hp).toBe(36);
+    expect(before.enemyInfos?.[0].hp).toBe(48);
     // 疾攻 0.18s (约 94px, 停在精英身前): 疾攻中短按 J, 结束后出轻击。
     await page.keyboard.down('KeyL');
     // 先确认疾攻确实起步 (x 明显右移), 再按 J——否则 L 边沿丢了会静默测不到缓冲。
@@ -160,12 +159,12 @@ test.describe('play-fix r1: 挥剑出手与衔接', () => {
     await pressKey(page, 'KeyJ');
     await page.keyboard.up('KeyL');
     await page.waitForFunction(
-      () => (window.__SIDEVIEW_DEBUG__?.getState().enemyInfos?.[0].hp ?? 36) <= 25,
+      () => (window.__SIDEVIEW_DEBUG__?.getState().enemyInfos?.[0].hp ?? 48) <= 37,
       undefined,
       { timeout: 2000 },
     );
     const after = await getState(page);
-    expect(after.enemyInfos?.[0].hp).toBe(25);
+    expect(after.enemyInfos?.[0].hp).toBe(37);
     expect(after.damageNumbersShown).toBe(before.damageNumbersShown + 2);
   });
 
@@ -332,13 +331,13 @@ test.describe('play-fix r1: 商店留店', () => {
     await startGame(page, 1001);
     await page.evaluate(() => {
       window.__SIDEVIEW_DEBUG__?.enterTemplate?.('shop-1');
-      window.__SIDEVIEW_DEBUG__?.setHp(25);
-      window.__SIDEVIEW_DEBUG__?.setCoins?.(8);
+      window.__SIDEVIEW_DEBUG__?.setHp(28);
+      window.__SIDEVIEW_DEBUG__?.setCoins?.(5);
       window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(200, 478);
     });
     await pressKey(page, 'KeyF');
     await page.waitForFunction(() => window.__SIDEVIEW_DEBUG__?.getState().shopMenuOpen === true);
-    // 25 血买药只回 5 (上限 30), 菜单仍开。
+    // 28 血买药只回 2 (上限 30), 菜单仍开。
     await pressKey(page, 'Digit1');
     await page.waitForTimeout(150);
     let s = await getState(page);
@@ -347,9 +346,9 @@ test.describe('play-fix r1: 商店留店', () => {
     expect(s.coins).toBe(0);
     expect(s.hp).toBe(30);
     expect(s.shopPurchased).toContain('heal');
-    expect(s.shopLastHeal).toBe(5);
+    expect(s.shopLastHeal).toBe(2);
     // 修整 S1: 卡片上实际渲染的可见文案 (不只内部字段)。
-    expect(s.shopHealLabel).toBe('已购 回血+5');
+    expect(s.shopHealLabel).toBe('已购 回血+2');
 
     // 再给 24 钱买强化: 菜单仍开、余额原位更新。
     await page.evaluate(() => window.__SIDEVIEW_DEBUG__?.setCoins?.(24));
@@ -399,7 +398,7 @@ test.describe('play-fix r1: 商店留店', () => {
       { timeout: 5000 },
     );
     // 再来一局 (360, 345) → 重开一局。
-    await clickGamePoint(page, 360, 345);
+    await page.getByRole('button', { name: '同种子重开 [R]' }).click();
     await page.waitForFunction(
       () => window.__SIDEVIEW_DEBUG__?.getState().scene === 'SideGameScene',
       undefined,
@@ -414,7 +413,7 @@ test.describe('play-fix r1: 商店留店', () => {
       undefined,
       { timeout: 5000 },
     );
-    await clickGamePoint(page, 600, 345);
+    await pressKey(page, 'Escape');
     await page.waitForFunction(
       () => window.__SIDEVIEW_DEBUG__?.getState().scene === 'TitleScene',
       undefined,
@@ -541,7 +540,7 @@ test.describe('play-fix r1: Boss 冲撞', () => {
       await page.keyboard.down('KeyD');
       await page.waitForTimeout(40);
       await page.keyboard.up('KeyD');
-      await page.keyboard.press('KeyJ');
+      await pressKey(page, 'KeyJ');
       await page.waitForTimeout(280);
     }
     const p2 = await getState(page);

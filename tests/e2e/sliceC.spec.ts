@@ -20,15 +20,15 @@ test.describe('S2 (c): 双形态 + 轻量霉运 + 商店 + 灯油/心魔核', ()
     const before = await getState(page);
     expect(before.form).toBe('sword');
     expect(before.hudFormText).toBe('形态：剑 [Q]');
-    expect(before.enemyInfos?.[0].hp).toBe(36);
+    expect(before.enemyInfos?.[0].hp).toBe(48);
 
     // 按住 J 蓄力时按 Q：取消蓄力、切换为符纸形态、触发 3 伤换形攻击 + 伤害数字 + 顿帧。
-    // play-fix r1: J 按下瞬间已出轻击 6 (36→30), 再加换形攻击 3 → 27 (旧断言 33
+    // play-fix r1: J 按下瞬间已出轻击 6 (48→42), 再加换形攻击 3 → 39 (旧断言 33
     // 建立在松手才结算上)。
     await page.keyboard.down('KeyJ');
     await page.waitForTimeout(200);
     // Q 按住 100ms 防丢键，但 J 必须紧跟着 Q 的 keydown 就松开：切到符纸形态后
-    // 仍按住 J 会在下一帧立刻自动发一发符纸弹（4 伤），打乱下面的 33 血断言。
+    // 仍按住 J 会在下一帧立刻自动发一发符纸弹（4 伤），打乱下面的 39 血断言。
     // Q down 与 J up 相隔约 1ms，会进同一帧的输入队列，先切形态、再清 keyJ.isDown，
     // update 时 J 已松开，不会误发符纸。
     await page.keyboard.down('KeyQ');
@@ -41,7 +41,7 @@ test.describe('S2 (c): 双形态 + 轻量霉运 + 商店 + 灯油/心魔核', ()
     expect(afterSwitch.form).toBe('talisman');
     expect(afterSwitch.hudFormText).toBe('形态：符 [Q]');
     expect(afterSwitch.switchCooldown).toBeGreaterThan(0);
-    expect(afterSwitch.enemyInfos?.[0].hp).toBe(27);
+    expect(afterSwitch.enemyInfos?.[0].hp).toBe(39);
     expect(afterSwitch.damageNumbersShown).toBeGreaterThan(before.damageNumbersShown);
     expect(afterSwitch.hitstopsApplied).toBeGreaterThan(before.hitstopsApplied);
 
@@ -56,7 +56,7 @@ test.describe('S2 (c): 双形态 + 轻量霉运 + 商店 + 灯油/心魔核', ()
     await page.waitForTimeout(150);
 
     const afterTalisman = await getState(page);
-    expect(afterTalisman.enemyInfos?.[0].hp).toBeLessThanOrEqual(29);
+    expect(afterTalisman.enemyInfos?.[0].hp).toBeLessThanOrEqual(31);
     expect(afterTalisman.damageNumbersShown).toBeGreaterThan(afterSwitch.damageNumbersShown);
   });
 
@@ -93,8 +93,8 @@ test.describe('S2 (c): 双形态 + 轻量霉运 + 商店 + 灯油/心魔核', ()
     await startGame(page, 1001);
     await page.evaluate(() => {
       window.__SIDEVIEW_DEBUG__?.enterTemplate?.('shop-1');
-      window.__SIDEVIEW_DEBUG__?.setHp(20);
-      window.__SIDEVIEW_DEBUG__?.setCoins?.(5);
+      window.__SIDEVIEW_DEBUG__?.setHp(24);
+      window.__SIDEVIEW_DEBUG__?.setCoins?.(4);
       window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(200, 478);
     });
     await page.waitForFunction(
@@ -109,18 +109,18 @@ test.describe('S2 (c): 双形态 + 轻量霉运 + 商店 + 灯油/心魔核', ()
     await page.waitForTimeout(80);
     let s = await getState(page);
     expect(s.shopMenuOpen).toBe(true);
-    expect(s.coins).toBe(5);
+    expect(s.coins).toBe(4);
     expect(s.shopPurchased).toHaveLength(0);
     await pressKey(page, 'Digit1');
     await page.waitForTimeout(80);
     s = await getState(page);
     expect(s.shopMenuOpen).toBe(true);
-    expect(s.coins).toBe(5);
+    expect(s.coins).toBe(4);
     expect(s.shopPurchased).toHaveLength(0);
 
     // 够钱后买药成功（对照：余额守卫放行）。play-fix r1：买完留在店里，
     // 菜单仍开、余额与库存原位更新；离开走 F。
-    await page.evaluate(() => window.__SIDEVIEW_DEBUG__?.setCoins?.(8));
+    await page.evaluate(() => window.__SIDEVIEW_DEBUG__?.setCoins?.(5));
     await pressKey(page, 'Digit1');
     await page.waitForTimeout(120);
     s = await getState(page);
@@ -128,7 +128,7 @@ test.describe('S2 (c): 双形态 + 轻量霉运 + 商店 + 灯油/心魔核', ()
     expect(s.coins).toBe(0);
     expect(s.hp).toBe(30);
     expect(s.shopPurchased).toContain('heal');
-    expect(s.shopLastHeal).toBe(10);
+    expect(s.shopLastHeal).toBe(6);
 
     // 关店后再开店，点门区不换房：房号、房型、菜单状态、doorUsed 均不变
     await pressKey(page, 'KeyF');
@@ -150,11 +150,8 @@ test.describe('S2 (c): 双形态 + 轻量霉运 + 商店 + 灯油/心魔核', ()
 
   test('霉运三选一：红·血契（全局伤+30%，血上限-5且同步扣血最低留1）', async ({ page }) => {
     await startGame(page, 1001);
-    for (let i = 0; i < 4; i += 1) {
-      await clearCurrentRoom(page);
-      await advanceRoom(page, 0);
-    }
-    expect((await getState(page)).roomType).toBe('elite');
+    await clearCurrentRoom(page);
+    await advanceRoom(page);
     await clearCurrentRoom(page);
 
     const menuState = await getState(page);
@@ -166,7 +163,7 @@ test.describe('S2 (c): 双形态 + 轻量霉运 + 商店 + 灯油/心魔核', ()
     await pressKey(page, 'Digit1');
     await page.waitForFunction(() => {
       const s = window.__SIDEVIEW_DEBUG__?.getState();
-      return s !== undefined && !s.curseMenuOpen && s.doors.length === 1;
+      return s !== undefined && !s.curseMenuOpen && s.doors.length === 2;
     });
 
     const after = await getState(page);
@@ -181,9 +178,8 @@ test.describe('S2 (c): 双形态 + 轻量霉运 + 商店 + 灯油/心魔核', ()
 
   test('霉运三选一：绿·符蚀（符纸伤+50%冷却-20%，挥剑伤-20%）', async ({ page }) => {
     await startGame(page, 1001);
-    await page.evaluate(() => {
-      window.__SIDEVIEW_DEBUG__?.enterTemplate?.('elite-1');
-    });
+    await clearCurrentRoom(page);
+    await advanceRoom(page);
     await clearCurrentRoom(page);
 
     expect((await getState(page)).curseMenuOpen).toBe(true);
@@ -198,7 +194,7 @@ test.describe('S2 (c): 双形态 + 轻量霉运 + 商店 + 灯油/心魔核', ()
 
     // 验证符纸冷却变为 0.48s（原 0.6s * 0.8）
     await pressKey(page, 'KeyQ');
-    await page.keyboard.press('KeyJ');
+    await pressKey(page, 'KeyJ');
     const cd = (await getState(page)).talismanCooldown ?? 0;
     expect(cd).toBeLessThanOrEqual(0.48);
     expect(cd).toBeGreaterThan(0.2);
@@ -206,9 +202,8 @@ test.describe('S2 (c): 双形态 + 轻量霉运 + 商店 + 灯油/心魔核', ()
 
   test('霉运三选一：蓝·聚宝（铜钱掉落+1/只，敌人接触伤害+1）', async ({ page }) => {
     await startGame(page, 1001);
-    await page.evaluate(() => {
-      window.__SIDEVIEW_DEBUG__?.enterTemplate?.('elite-1');
-    });
+    await clearCurrentRoom(page);
+    await advanceRoom(page);
     await clearCurrentRoom(page);
 
     expect((await getState(page)).curseMenuOpen).toBe(true);
@@ -218,6 +213,9 @@ test.describe('S2 (c): 双形态 + 轻量霉运 + 商店 + 灯油/心魔核', ()
     const afterCurse = await getState(page);
     expect(afterCurse.curse).toBe('treasure_gather');
     expect(afterCurse.hudCurseText).toContain('聚宝');
+
+    await advanceRoom(page, 1);
+    await advanceRoom(page);
 
     // 进下一间前在调试场测试：清场后放 1 只纸人，击杀应掉 2 枚铜钱；接触应扣 2 血
     await page.evaluate(() => {
@@ -242,7 +240,7 @@ test.describe('S2 (c): 双形态 + 轻量霉运 + 商店 + 灯油/心魔核', ()
       if ((await getState(page)).enemiesAlive === 0) {
         break;
       }
-      await page.keyboard.press('KeyJ');
+      await pressKey(page, 'KeyJ');
       await page.waitForTimeout(320);
     }
 
@@ -256,7 +254,7 @@ test.describe('S2 (c): 双形态 + 轻量霉运 + 商店 + 灯油/心魔核', ()
     await page.evaluate(() => {
       window.__SIDEVIEW_DEBUG__?.enterTemplate?.('shop-1');
       window.__SIDEVIEW_DEBUG__?.setHp(15);
-      window.__SIDEVIEW_DEBUG__?.setCoins?.(24);
+      window.__SIDEVIEW_DEBUG__?.setCoins?.(25);
       window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(200, 478);
     });
 
@@ -269,17 +267,17 @@ test.describe('S2 (c): 双形态 + 轻量霉运 + 商店 + 灯油/心魔核', ()
     await page.waitForTimeout(120);
     let s = await getState(page);
     expect(s.shopMenuOpen).toBe(true);
-    expect(s.coins).toBe(16);
-    expect(s.hp).toBe(25);
+    expect(s.coins).toBe(20);
+    expect(s.hp).toBe(21);
     expect(s.shopPurchased).toContain('heal');
-    expect(s.shopLastHeal).toBe(10);
+    expect(s.shopLastHeal).toBe(6);
 
     // 强化（10 铜钱 -> 挥剑 +2），菜单已开着，直接买
     await pressKey(page, 'Digit2');
     await page.waitForTimeout(120);
     s = await getState(page);
     expect(s.shopMenuOpen).toBe(true);
-    expect(s.coins).toBe(6);
+    expect(s.coins).toBe(10);
     expect(s.swordDamage).toBe(8);
 
     // 符纸（6 铜钱 -> 符纸 +2）
@@ -311,7 +309,7 @@ test.describe('S2 (c): 双形态 + 轻量霉运 + 商店 + 灯油/心魔核', ()
     await page.waitForFunction(() => window.__SIDEVIEW_DEBUG__?.getState().shopMenuOpen === false);
   });
 
-  test('灯油与心魔核拾取及 HUD 同步（精英掉 1 油，Boss 掉 2 油 1 核）', async ({ page }) => {
+  test('灯油与心魔核拾取及 HUD 同步（精英掉 1 油，Boss 直接入账 2 油 1 核）', async ({ page }) => {
     await startGame(page, 1001);
     await page.evaluate(() => {
       window.__SIDEVIEW_DEBUG__?.enterTemplate?.('elite-1');
@@ -329,12 +327,10 @@ test.describe('S2 (c): 双形态 + 轻量霉运 + 商店 + 灯油/心魔核', ()
       if (cur.enemiesAlive === 0) {
         break;
       }
-      await page.keyboard.press('KeyJ');
+      await pressKey(page, 'KeyJ');
       await page.waitForTimeout(320);
     }
-    await page.waitForFunction(() => window.__SIDEVIEW_DEBUG__?.getState().curseMenuOpen === true);
-    await pressKey(page, 'Digit1'); // 选霉运关闭菜单
-    await page.waitForFunction(() => window.__SIDEVIEW_DEBUG__?.getState().curseMenuOpen === false);
+    await page.waitForFunction(() => window.__SIDEVIEW_DEBUG__?.getState().roomCleared === true);
 
     // 走近拾取灯油
     await page.evaluate(() => window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(400, 478));
@@ -344,7 +340,7 @@ test.describe('S2 (c): 双形态 + 轻量霉运 + 商店 + 灯油/心魔核', ()
     expect(afterElite.demonCore).toBe(0);
     expect(afterElite.hudPickupsText).toBe('油：1 核：0');
 
-    // 进 Boss 房（第 6 间）测试 Boss 掉 2 油 1 核
+    // 进 Boss 房（第 6 间）测试 Boss 直接入账 2 油 1 核
     await page.evaluate(() => {
       window.__SIDEVIEW_DEBUG__?.enterTemplate?.('boss-1');
       window.__SIDEVIEW_DEBUG__?.clearEnemies?.();
@@ -366,11 +362,7 @@ test.describe('S2 (c): 双形态 + 轻量霉运 + 商店 + 灯油/心魔核', ()
     }
     expect((await getState(page)).enemiesAlive).toBe(0);
 
-    // 走近 Boss 掉落点拾取 2 油 + 1 核
-    for (const x of [480, 500, 520]) {
-      await page.evaluate((tx) => window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(tx, 478), x);
-      await page.waitForTimeout(80);
-    }
+    // 击杀后直接读 HUD 和掉落。
     const afterBoss = await getState(page);
     expect(afterBoss.lampOil).toBe(3);
     expect(afterBoss.demonCore).toBe(1);

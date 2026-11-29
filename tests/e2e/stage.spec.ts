@@ -14,6 +14,7 @@ import {
   dispatchTwoDoorClicks,
   getState,
   pressDoorConfirm,
+  pressKey,
   startGame,
   waitForDoorsRegistered,
   waitForRoomIndex,
@@ -54,8 +55,12 @@ test.describe('Night Alley S2 Stage', () => {
     expect(state.roomIndex).toBe(1);
     expect(state.roomType).toBe('combat');
 
-    // Room 2 (combat) -> two doors; pick the right one (chest).
+    // Room 2 (combat) -> select a curse before either door exists.
     await clearCurrentRoom(page);
+    state = await getState(page);
+    expect(state.curseMenuOpen).toBe(true);
+    expect(state.doors).toHaveLength(0);
+    await pressKey(page, 'Digit1');
     state = await getState(page);
     expect(state.doors).toHaveLength(2);
     expect(state.doors[0].label).not.toBe(state.doors[1].label);
@@ -79,18 +84,13 @@ test.describe('Night Alley S2 Stage', () => {
     expect(state.roomIndex).toBe(4);
     expect(state.roomType).toBe('elite');
 
-    // Room 5 (elite) -> 选霉运后开单门 -> room 6 (boss).
+    // Room 5 (elite) opens the single door without a second curse.
     await clearCurrentRoom(page);
     state = await getState(page);
     expect(state.roomCleared).toBe(true);
     expect(state.stageCleared).toBe(false);
-    expect(state.curseMenuOpen).toBe(true);
-    expect(state.doors).toHaveLength(0);
-    await page.keyboard.press('Digit1');
-    await page.waitForFunction(() => {
-      const s = window.__SIDEVIEW_DEBUG__?.getState();
-      return s !== undefined && !s.curseMenuOpen && s.doors.length === 1;
-    });
+    expect(state.curseMenuOpen).toBe(false);
+    expect(state.doors).toHaveLength(1);
     await advanceRoom(page, 0);
     state = await getState(page);
     expect(state.roomIndex).toBe(5);
@@ -112,6 +112,7 @@ test.describe('Night Alley S2 Stage', () => {
     await clearCurrentRoom(page);
     await advanceRoom(page, 0);
     await clearCurrentRoom(page);
+    await pressKey(page, 'Digit1');
     const state = await getState(page);
     expect(state.doors).toHaveLength(2);
     await clickDoor(page, 0);
@@ -143,10 +144,11 @@ test.describe('Night Alley S2 Stage', () => {
     await clearCurrentRoom(page);
     await advanceRoom(page, 0);
     await clearCurrentRoom(page);
+    await pressKey(page, 'Digit1');
     let state = await getState(page);
     expect(state.doors).toHaveLength(2);
-    expect(state.doors[0].label).toBe(branch.candidates[0].label);
-    expect(state.doors[1].label).toBe(branch.candidates[1].label);
+    expect(state.doors[0].label).toBe('战斗 · 10 钱');
+    expect(state.doors[1].label).toBe('宝箱 · 6 钱');
     await clickDoor(page, 0);
     await waitForRoomIndex(page, 2);
     state = await getState(page);
@@ -158,6 +160,7 @@ test.describe('Night Alley S2 Stage', () => {
     await clearCurrentRoom(page);
     await advanceRoom(page, 0);
     await clearCurrentRoom(page);
+    await pressKey(page, 'Digit1');
     state = await getState(page);
     expect(state.doors).toHaveLength(2);
     await clickDoor(page, 1);
@@ -208,6 +211,7 @@ test.describe('Night Alley S2 Stage', () => {
     await clearCurrentRoom(page);
     await advanceRoom(page, 0);
     await clearCurrentRoom(page);
+    await pressKey(page, 'Digit1');
     const before = await getState(page);
     expect(before.doors).toHaveLength(2);
 
@@ -238,6 +242,7 @@ test.describe('Night Alley S2 Stage', () => {
     await clearCurrentRoom(page);
     await advanceRoom(page, 0);
     await clearCurrentRoom(page);
+    await pressKey(page, 'Digit1');
     const before = await getState(page);
     expect(before.doors).toHaveLength(2);
     const attemptsBefore = before.doorSubmitAttempts;
@@ -274,6 +279,7 @@ test.describe('Night Alley S2 Stage', () => {
     await clearCurrentRoom(page);
     await advanceRoom(page, 0);
     await clearCurrentRoom(page);
+    await pressKey(page, 'Digit1');
     const before = await getState(page);
     expect(before.doors).toHaveLength(2);
     const attemptsBefore = before.doorSubmitAttempts;
@@ -298,6 +304,7 @@ test.describe('Night Alley S2 Stage', () => {
     await clearCurrentRoom(page);
     await advanceRoom(page, 0);
     await clearCurrentRoom(page);
+    await pressKey(page, 'Digit1');
     // Branch right into the chest room, then click its single door on its
     // first visible frame: the scene-level pointerdown handler must accept
     // the click even if setInteractive has not merged into the plugin's
@@ -361,7 +368,7 @@ test.describe('Night Alley S2 Stage', () => {
     });
     expect((await getState(page)).roomIndex).toBe(0);
     await page.keyboard.down('KeyD');
-    await page.keyboard.press('KeyL');
+    await pressKey(page, 'KeyL');
     await waitForRoomIndex(page, 1);
     await page.keyboard.up('KeyD');
     const after = await getState(page);
@@ -404,6 +411,7 @@ test.describe('Night Alley S2 Stage', () => {
     await clearCurrentRoom(page);
     await advanceRoom(page, 0);
     await clearCurrentRoom(page);
+    await pressKey(page, 'Digit1');
     await clickDoor(page, 1);
     await waitForRoomIndex(page, 2);
     const before = await getState(page);
@@ -417,11 +425,11 @@ test.describe('Night Alley S2 Stage', () => {
     });
     await page.waitForFunction(
       (coins) => (window.__SIDEVIEW_DEBUG__?.getState().coins ?? 0) >= coins,
-      before.coins + 5,
+      before.coins + 6,
       { timeout: 5000 },
     );
     const after = await getState(page);
-    expect(after.coins).toBe(before.coins + 5);
+    expect(after.coins).toBe(before.coins + 6);
   });
 
   test('walking into the right branch door enters its room', async ({ page }) => {
@@ -431,6 +439,7 @@ test.describe('Night Alley S2 Stage', () => {
     await clearCurrentRoom(page);
     await advanceRoom(page, 0);
     await clearCurrentRoom(page);
+    await pressKey(page, 'Digit1');
     const before = await getState(page);
     expect(before.doors).toHaveLength(2);
 
@@ -466,6 +475,7 @@ test.describe('Night Alley S2 Stage', () => {
     await clearCurrentRoom(page);
     await advanceRoom(page, 0);
     await clearCurrentRoom(page);
+    await pressKey(page, 'Digit1');
     const before = await getState(page);
     expect(before.doors).toHaveLength(2);
 
@@ -496,6 +506,7 @@ test.describe('Night Alley S2 Stage', () => {
     await clearCurrentRoom(page);
     await advanceRoom(page, 0);
     await clearCurrentRoom(page);
+    await pressKey(page, 'Digit1');
     const before = await getState(page);
     expect(before.doors).toHaveLength(2);
 
@@ -523,6 +534,7 @@ test.describe('Night Alley S2 Stage', () => {
     await clearCurrentRoom(page);
     await advanceRoom(page, 0);
     await clearCurrentRoom(page);
+    await pressKey(page, 'Digit1');
     const before = await getState(page);
     expect(before.doors).toHaveLength(2);
 
@@ -570,7 +582,7 @@ test.describe('Night Alley S2 Stage', () => {
     const dead = await getState(page);
     expect(dead.seed).toBe(SEED);
 
-    await page.keyboard.press('KeyR');
+    await pressKey(page, 'KeyR');
     await page.waitForFunction(
       () => {
         const s = window.__SIDEVIEW_DEBUG__?.getState();
@@ -596,7 +608,7 @@ test.describe('Night Alley S2 Stage', () => {
     await page.waitForFunction(
       () => window.__SIDEVIEW_DEBUG__?.getState().scene === 'GameOverScene',
     );
-    await page.keyboard.press('Escape');
+    await pressKey(page, 'Escape');
     await page.waitForFunction(
       () => window.__SIDEVIEW_DEBUG__?.getState().scene === 'TitleScene',
     );
@@ -627,7 +639,7 @@ test.describe('Night Alley S2 Stage', () => {
       window.__SIDEVIEW_DEBUG__?.spawnEnemyNearPlayer?.();
     });
     const before = await getState(page);
-    expect(before.enemiesAlive).toBe(4);
+    expect(before.enemiesAlive).toBe(5);
 
     // Controlled room change with live enemies (debug entry, not a door).
     await page.evaluate(() => {
@@ -660,6 +672,7 @@ test.describe('Night Alley S2 Stage', () => {
     await clearCurrentRoom(page);
     await advanceRoom(page, 0);
     await clearCurrentRoom(page);
+    await pressKey(page, 'Digit1');
     // Branch right into the chest room (no enemies).
     await clickDoor(page, 1);
     await waitForRoomIndex(page, 2);
@@ -705,8 +718,8 @@ test.describe('Night Alley S2 Stage', () => {
 
     const kills = entered.kills;
     const roomIndex = entered.roomIndex;
-    await page.keyboard.press('KeyR');
-    await page.keyboard.press('Escape');
+    await pressKey(page, 'KeyR');
+    await pressKey(page, 'Escape');
     await page.waitForTimeout(300);
     const still = await getState(page);
     expect(still.scene).toBe('SideGameScene');
@@ -867,7 +880,7 @@ test.describe('Night Alley S2 Stage', () => {
       const state = await getState(page);
       expect(state.roomIndex).toBe(i);
       expect(state.roomCount).toBe(6);
-      expect(state.hudRoomText).toBe(`夜巷 ${i + 1}/6`);
+      expect(state.hudRoomText).toBe(`${['巷口', '杂货巷', '金箱', '药铺', '魔面坛', '祠堂'][i]} ${i + 1}/6`);
 
       if (state.roomType === 'shop') {
         // Shop auto-clears on entry; verify HUD does not skip 4/6.
@@ -875,7 +888,7 @@ test.describe('Night Alley S2 Stage', () => {
         await page.waitForTimeout(300);
         const afterWait = await getState(page);
         expect(afterWait.roomIndex).toBe(3);
-        expect(afterWait.hudRoomText).toBe('夜巷 4/6');
+        expect(afterWait.hudRoomText).toBe('药铺 4/6');
       }
 
       await clearCurrentRoom(page);

@@ -497,9 +497,10 @@ export function buildNightAlleyBackdrop(scene: Phaser.Scene, topY: number, stree
 export function drawAlleyRoom(
   scene: Phaser.Scene,
   { type, platforms }: RoomTemplate,
+  slot: number,
 ): Phaser.GameObjects.GameObject[] {
   const objects: Phaser.GameObjects.GameObject[] = [];
-  const wall = scene.add.graphics().setDepth(2.5);
+  let wall = scene.add.graphics().setDepth(2.5);
   const floor = scene.add.graphics().setDepth(4.5);
   objects.push(wall, floor);
 
@@ -543,6 +544,53 @@ export function drawAlleyRoom(
     rect(0x5a3a22, x - 24, y - 18, 48, 70, 0.22);
     rect(0x8a5a33, x - 20, y - 10, 40, 36, 0.21);
     prop('wall_lantern', x, y);
+  };
+
+  const paper = (x: number, y: number): void => {
+    shape(0xd9a066, [[x, y], [x + 12, y], [x + 12, y + 4],
+      [x + 16, y + 4], [x + 16, y + 20], [x, y + 20]]);
+    rect(0x5a3a22, x + 4, y + 8, 8, 2);
+    rect(0x5a3a22, x + 4, y + 14, 6, 2);
+  };
+  const crate = (x: number, y: number): void => {
+    prop('decor_crate', x, y);
+    const patch = scene.add.graphics().setDepth(3.1);
+    patch.fillStyle(0x17120c).fillTriangle(x - 10, y + 2, x - 10, y + 10, x - 2, y + 10);
+    objects.push(patch);
+  };
+  const bracket = (x: number, y: number): void => {
+    rect(0x2e2118, x - 8, y, 16, 4);
+    rect(0x5a3a22, x - 6, y + 4, 4, 6);
+    rect(0x5a3a22, x + 2, y + 4, 4, 6);
+  };
+  const vents = (x: number, y: number): void => {
+    for (const offset of [0, 24]) {
+      rect(0x2e4a73, x + offset, y, 16, 16);
+      rect(0x10182b, x + offset + 4, y + 4, 8, 8);
+    }
+  };
+  const seam = (x: number, section: number): void => {
+    const eave = [288, 256, 224, 224, 192, 176, 176][section];
+    rect(0x10182b, x, eave - 16, 64, 516 - eave);
+    rect(0x1b2a4a, x, eave + 16, 64, 468 - eave);
+    for (let y = eave + 32; y < 468; y += 32) {
+      rect(0x10182b, x, y, 64, 2);
+      rect(0x10182b, x + (y % 64 === 0 ? 16 : 48), y, 2, 32);
+    }
+    roof(x, eave, 64);
+    if (section === 1) rect(0x10182b, x + 24, eave + 4, 12, 8);
+    if (section === 4) rect(0x2e4a73, x, eave + 12, 64, 4);
+    rect(0x1b2a4a, x, 484, 64, 16);
+    rect(0x2e4a73, x, 484, 64, 2);
+    if (section >= 5) vents(x + 12, 436);
+    if (section === 6) {
+      rect(0x5a3a22, x + 28, eave + 16, 8, 260);
+      rect(0x2e4a73, x + 22, 452, 20, 32);
+    }
+    floor.fillStyle(0x1b2a4a).fillRect(x, 500, 64, 40);
+    floor.fillStyle(0x2e4a73).fillRect(x, 516, 64, 2);
+    floor.fillStyle(0x10182b).fillRect(x + 32, 518, 2, 22);
+    if (section >= 2 && section <= 4) floor.fillStyle(0x4e739e).fillRect(x + 16, 506, 8, 2);
   };
 
   if (type === 'boss') {
@@ -595,7 +643,9 @@ export function drawAlleyRoom(
     const smoke = scene.add.image(140, 388, 'decor_smoke')
       .setDepth(3).setDisplaySize(24, 76).setAlpha(0.48);
     objects.push(smoke);
-    scene.tweens.add({ targets: smoke, alpha: 0.27, duration: 2100, yoyo: true, repeat: -1 });
+    paper(151, 432);
+    paper(155, 434);
+    vents(720, 416);
   } else if (type === 'entrance') {
     // 远瓦脊藏在两段相接铺檐和不等高的砖山墙后。
     shape(0x1b2a4a, [[344, 240], [402, 198], [492, 198], [580, 240]]);
@@ -657,8 +707,11 @@ export function drawAlleyRoom(
     rect(0x2e4a73, 850, 474, 52, 12, 0.77);
     rect(0x1b2a4a, 844, 486, 60, 14);
     roof(852, 294, 50);
-    lantern(92, 344, 274);
-    lantern(868, 355, 294);
+    for (const x of [117, 206]) {
+      bracket(x, 262);
+      lantern(x, 288, 270);
+    }
+    paper(206, 361);
     floor.fillStyle(0x8a5a33, 0.58).fillRect(70, 504, 56, 2).fillRect(836, 504, 48, 2);
   } else {
     // 远处只露两段低对比屋脊，近墙在檐底连续。
@@ -677,7 +730,7 @@ export function drawAlleyRoom(
     window(376, 262, 96, 42);
     window(706, 266, 42, 56);
 
-    if (type === 'combat') {
+    if (type === 'combat' && slot === 1) {
       // 晾衣搭在收起的摊棚后，摊脚以木箱和竹筐压住。
       prop('decor_clothesline', 225, 320, 3, 2, 0.79);
       rect(0x2e2118, 102, 318, 6, 178);
@@ -687,20 +740,36 @@ export function drawAlleyRoom(
       shape(0x1b2a4a, [[138, 344], [156, 344], [171, 355], [148, 355]]);
       shape(0x1b2a4a, [[188, 344], [206, 344], [228, 357], [208, 357]]);
       prop('decor_stall', 256, 352, 3, 1, 0.67);
-      prop('decor_crate', 244, 486, 4);
+      crate(244, 486);
       prop('decor_basket', 278, 487, 4, 0.85, 0.74);
       prop('decor_basket', 274, 492, 4);
       prop('decor_clutter', 336, 496, 4);
       shape(0x4e7a5a, [[306, 494], [318, 492], [314, 498], [308, 498]], 0.76);
       shape(0x4e739e, [[348, 494], [356, 494], [360, 498], [350, 498]], 0.66);
-      prop('decor_notice', 312, 374, 3, 1, 0.6);
-      lantern(830, 318, 232);
+      rect(0x8a5a33, 312, 408, 24, 2);
+      rect(0x5a3a22, 322, 410, 4, 10);
+      paper(348, 375);
+      bracket(666, 232);
+      lantern(666, 262, 240);
+    } else if (type === 'combat') {
+      bracket(102, 238);
+      roof(64, 224, 180);
+      prop('decor_stall', 448, 352, 3, 2, 0.67);
+      crate(520, 476);
+      paper(542, 426);
+      roof(794, 192, 102);
     } else if (type === 'chest') {
       // 烛台贴着箱右角，光只擦过近旁石面。
       rect(0x10182b, 402, 364, 154, 136, 0.86);
       rect(0x2e2118, 410, 378, 8, 122);
       rect(0x5a3a22, 492, 454, 36, 44, 0.46);
       prop('decor_candle', 519, 482, 4);
+      shape(0x5a3a22, [[64, 272], [84, 244], [138, 244], [164, 272], [164, 286],
+        [146, 286], [130, 264], [94, 264], [80, 286], [64, 286]]);
+      shape(0x5a3a22, [[428, 390], [496, 394], [510, 448], [416, 445]]);
+      rect(0xb03a2e, 426, 398, 70, 4);
+      paper(503, 416);
+      crate(386, 468);
       floor.fillStyle(0x8a5a33, 0.52).fillRect(494, 502, 42, 2);
     } else if (type === 'shop') {
       rect(0x17120c, 110, 318, 158, 132);
@@ -719,6 +788,11 @@ export function drawAlleyRoom(
       prop('decor_candle', 222, 322, 3, 0.75);
       shape(0x4e7a5a, [[230, 302], [240, 298], [238, 308], [242, 312], [232, 316]]);
       rect(0x8a5a33, 233, 304, 6, 2);
+      shape(0x4e7a5a, [[143, 302], [151, 296], [157, 310], [144, 316]]);
+      paper(228, 416);
+      paper(249, 412);
+      crate(273, 475);
+      vents(806, 436);
       for (const [x, y] of [[161, 416], [204, 420], [216, 414]]) {
         shape(0x5a3a22, [[x - 4, y], [x + 4, y], [x + 4, y + 4],
           [x + 8, y + 8], [x + 6, 436], [x - 6, 436], [x - 8, y + 8], [x - 4, y + 4]]);
@@ -730,7 +804,9 @@ export function drawAlleyRoom(
       shape(0x17120c, [[118, 500], [118, 332], [148, 304], [262, 304], [294, 334], [294, 500]]);
       rect(0x2e4a73, 104, 332, 4, 134, 0.62);
       rect(0x2e2118, 206, 304, 2, 34);
-      prop('decor_mask', 207, 369, 3, 2);
+      prop('decor_mask', 207, 369, 3, 2, 0.55);
+      bracket(206, 294);
+      vents(340, 436);
       rect(0x5a3a22, 154, 410, 106, 2);
       for (const [x, y] of [[169, 420], [205, 425], [241, 421]]) {
         rect(0x8a5a33, x, 410, 2, y - 410);
@@ -740,9 +816,35 @@ export function drawAlleyRoom(
       rect(0x2e2118, 142, 456, 130, 8);
       rect(0x5a3a22, 146, 456, 122, 2, 0.68);
       rect(0x2e2118, 164, 468, 86, 18, 0.7);
-      prop('decor_candle', 147, 486, 4);
-      prop('decor_candle', 267, 486, 4);
+      paper(232, 424);
+      for (const x of [147, 267]) {
+        rect(0x2e4a73, x - 8, 476, 16, 18);
+        rect(0x8fa8c8, x - 2, 478, 4, 6);
+        rect(0x4e739e, x - 4, 484, 8, 10);
+      }
     }
   }
+  const edges: Record<RoomTemplate['type'], [number, number]> = {
+    entrance: [0, 1], combat: slot === 1 ? [1, 2] : [2, 4],
+    chest: [2, 4], shop: [4, 5], elite: [5, 6], boss: [6, 6],
+  };
+  const courtyard = type === 'elite' || type === 'boss';
+  const stoneWidth = courtyard ? 96 : 64;
+  floor.fillStyle(0x1b2a4a).fillRect(64, 504, 832, 36);
+  const stoneEdge = type === 'entrance' || (type === 'combat' && slot === 1) ? 0x5a3a22 : 0x2e4a73;
+  floor.fillStyle(stoneEdge).fillRect(64, 516, 832, 2);
+  for (let x = 64; x < 896; x += stoneWidth) {
+    floor.fillStyle(0x10182b).fillRect(x, 518, 2, 22);
+    if (type === 'chest' || type === 'shop' || (type === 'combat' && slot === 2)) {
+      floor.fillStyle(0x2e4a73).fillRect(x + 12, 510, 12, 2);
+    }
+  }
+
+  // The shared edge covers the old mirrored corner vignette at depth 3.
+  wall = scene.add.graphics().setDepth(3.75);
+  objects.push(wall);
+  const [left, right] = edges[type];
+  seam(0, left);
+  seam(896, right);
   return objects;
 }

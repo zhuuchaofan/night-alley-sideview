@@ -136,12 +136,12 @@ test.describe('S2 (d): 触屏操作', () => {
       window.__SIDEVIEW_DEBUG__?.placeTestEnemy?.('elite', 270, 500, true);
     });
     const before = await getState(page);
-    expect(before.enemyInfos?.[0].hp).toBe(36);
+    expect(before.enemyInfos?.[0].hp).toBe(48);
 
     await page.locator('#touch-btn-attack').tap();
     await page.waitForTimeout(300);
     const afterAttack = await getState(page);
-    expect(afterAttack.enemyInfos?.[0].hp).toBeLessThan(36);
+    expect(afterAttack.enemyInfos?.[0].hp).toBeLessThan(48);
     expect(afterAttack.damageNumbersShown).toBeGreaterThan(before.damageNumbersShown);
 
     // 翻滚: 0.3s 内 rolling 应为真
@@ -182,7 +182,7 @@ test.describe('S2 (d): 触屏操作', () => {
     await page.locator('#touch-btn-attack').tap();
     await page.waitForTimeout(300);
     const after = await getState(page);
-    expect(after.enemyInfos?.[0].hp).toBeLessThan(before.enemyInfos?.[0].hp ?? 36);
+    expect(after.enemyInfos?.[0].hp).toBeLessThan(before.enemyInfos?.[0].hp ?? 48);
     expect(after.damageNumbersShown).toBeGreaterThan(before.damageNumbersShown);
   });
 
@@ -211,12 +211,12 @@ test.describe('S2 (d): 触屏操作', () => {
     await page.waitForTimeout(150);
     let after = await getState(page);
     expect(after.shopMenuOpen).toBe(true);
-    expect(after.coins).toBe(16);
-    expect(after.hp).toBe(25);
+    expect(after.coins).toBe(19);
+    expect(after.hp).toBe(21);
     expect(after.shopPurchased).toContain('heal');
-    expect(after.shopLastHeal).toBe(10);
+    expect(after.shopLastHeal).toBe(6);
     // 修整 S1: 卡片上实际渲染的可见文案 (不只内部字段)。
-    expect(after.shopHealLabel).toBe('已购 回血+10');
+    expect(after.shopHealLabel).toBe('已购 回血+6');
 
     await expect(page.locator('#shop-leave-btn')).toBeVisible();
     await page.locator('#shop-leave-btn').tap();
@@ -230,11 +230,10 @@ test.describe('S2 (d): 触屏操作', () => {
     await expect(page.locator('#touch-overlay')).toBeVisible();
   });
 
-  test('精英房清房后点卡选霉运, 覆盖层先藏后现', async ({ page }) => {
+  test('杂货巷清房后点卡选霉运, 覆盖层先藏后现', async ({ page }) => {
     await startGame(page, 1001);
-    await page.evaluate(() => {
-      window.__SIDEVIEW_DEBUG__?.enterTemplate?.('elite-1');
-    });
+    await clearCurrentRoom(page);
+    await advanceRoom(page);
     await clearCurrentRoom(page);
     expect((await getState(page)).curseMenuOpen).toBe(true);
     await expect(page.locator('#touch-overlay')).toBeHidden();
@@ -278,6 +277,8 @@ test.describe('S2 (d): 触屏操作', () => {
     await clearCurrentRoom(page);
     await advanceRoom(page, 0);
     await clearCurrentRoom(page);
+    await tapGamePoint(page, 252, 270);
+    await page.waitForFunction(() => window.__SIDEVIEW_DEBUG__?.getState().doors.length === 2);
     let state = await getState(page);
     expect(state.doors).toHaveLength(2);
     await tapGamePoint(page, 740, 455);
@@ -290,6 +291,8 @@ test.describe('S2 (d): 触屏操作', () => {
     await clearCurrentRoom(page);
     await advanceRoom(page, 0);
     await clearCurrentRoom(page);
+    await tapGamePoint(page, 252, 270);
+    await page.waitForFunction(() => window.__SIDEVIEW_DEBUG__?.getState().doors.length === 2);
     state = await getState(page);
     expect(state.doors).toHaveLength(2);
     await tapGamePoint(page, 830, 455);
@@ -307,7 +310,7 @@ test.describe('S2 (d): 触屏操作', () => {
       window.__SIDEVIEW_DEBUG__?.placeTestEnemy?.('elite', 270, 500, true);
     });
     const before = await getState(page);
-    expect(before.enemyInfos?.[0].hp).toBe(36);
+    expect(before.enemyInfos?.[0].hp).toBe(48);
     // 按住攻击按钮 650ms: play-fix r1 按下即出轻击 6, 按住 450ms+ 松手出重击 12,
     // 合计 18 (旧行为松手才结算、只掉 12; 任务书改了按下行为, 断言随新行为改)。
     await page.locator('#touch-btn-attack').dispatchEvent('pointerdown');
@@ -315,7 +318,7 @@ test.describe('S2 (d): 触屏操作', () => {
     await page.locator('#touch-btn-attack').dispatchEvent('pointerup');
     await page.waitForTimeout(300);
     const after = await getState(page);
-    expect(after.enemyInfos?.[0].hp).toBe(18);
+    expect(after.enemyInfos?.[0].hp).toBe(30);
     expect(after.heavyShakesApplied).toBeGreaterThan(before.heavyShakesApplied);
   });
 
@@ -327,21 +330,21 @@ test.describe('S2 (d): 触屏操作', () => {
       window.__SIDEVIEW_DEBUG__?.placeTestEnemy?.('elite', 270, 500, true);
     });
     const before = await getState(page);
-    expect(before.enemyInfos?.[0].hp).toBe(36);
+    expect(before.enemyInfos?.[0].hp).toBe(48);
     await page.keyboard.down('KeyJ');
     await page.waitForTimeout(100);
     // play-fix r1: 按下即出轻击 6 (30 血); 触屏轻点一轮按-松须不提前结算重击,
     // 蓄力继续, 精英仍为 30 血 (旧断言 36 建立在松手才结算上, 已随任务书改行为)。
     await page.locator('#touch-btn-attack').tap();
     await page.waitForTimeout(100);
-    expect((await getState(page)).enemyInfos?.[0].hp).toBe(30);
+    expect((await getState(page)).enemyInfos?.[0].hp).toBe(42);
     // 修整 B3: 另一输入源松手后原持有者仍能蓄满, 并由合法松手独自结算重击
     // (总按住约 650ms ≥ 450ms: 轻 6 + 重 12 = 18)。
     await page.waitForTimeout(450);
     await page.keyboard.up('KeyJ');
     await page.waitForTimeout(300);
     const after = await getState(page);
-    expect(after.enemyInfos?.[0].hp).toBe(18);
+    expect(after.enemyInfos?.[0].hp).toBe(30);
     expect(after.heavyShakesApplied).toBeGreaterThan(before.heavyShakesApplied);
   });
 
@@ -353,20 +356,20 @@ test.describe('S2 (d): 触屏操作', () => {
       window.__SIDEVIEW_DEBUG__?.placeTestEnemy?.('elite', 270, 500, true);
     });
     const before = await getState(page);
-    expect(before.enemyInfos?.[0].hp).toBe(36);
+    expect(before.enemyInfos?.[0].hp).toBe(48);
     await page.locator('#touch-btn-attack').dispatchEvent('pointerdown', { pointerId: 1 });
     await page.waitForTimeout(150);
     // play-fix r1: 按下即出轻击 6 (30 血); 另一指抬起须被忽略、不结算重击。
     await page.locator('#touch-btn-attack').dispatchEvent('pointerup', { pointerId: 2 });
     await page.waitForTimeout(150);
-    expect((await getState(page)).enemyInfos?.[0].hp).toBe(30);
+    expect((await getState(page)).enemyInfos?.[0].hp).toBe(42);
     // 修整 B3: 非持有指针松手后原持有者仍能蓄满, 并由合法松手独自结算重击
     // (持有指针总按住约 650ms ≥ 450ms: 轻 6 + 重 12 = 18)。
     await page.waitForTimeout(350);
     await page.locator('#touch-btn-attack').dispatchEvent('pointerup', { pointerId: 1 });
     await page.waitForTimeout(300);
     const after = await getState(page);
-    expect(after.enemyInfos?.[0].hp).toBe(18);
+    expect(after.enemyInfos?.[0].hp).toBe(30);
     expect(after.heavyShakesApplied).toBeGreaterThan(before.heavyShakesApplied);
   });
 
@@ -377,18 +380,18 @@ test.describe('S2 (d): 触屏操作', () => {
       window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(220, 478);
       window.__SIDEVIEW_DEBUG__?.placeTestEnemy?.('elite', 270, 500, true);
     });
-    expect((await getState(page)).enemyInfos?.[0].hp).toBe(36);
+    expect((await getState(page)).enemyInfos?.[0].hp).toBe(48);
     await page.locator('#touch-btn-attack').dispatchEvent('pointerdown', { pointerId: 1 });
     await page.waitForTimeout(200);
     await page.locator('#touch-btn-attack').dispatchEvent('pointercancel', { pointerId: 1 });
     await page.waitForTimeout(300);
     // play-fix r1: 取消只清状态、不结算重击; 按下瞬间已出的轻击 6 无法收回 (30 血)。
     // 旧断言 36 建立在松手才结算上, 已随任务书改行为。
-    expect((await getState(page)).enemyInfos?.[0].hp).toBe(30);
+    expect((await getState(page)).enemyInfos?.[0].hp).toBe(42);
     // 取消后按钮仍可用: 再点按一次应正常命中 (再掉 6)。
     await page.locator('#touch-btn-attack').tap();
     await page.waitForTimeout(300);
-    expect((await getState(page)).enemyInfos?.[0].hp).toBe(24);
+    expect((await getState(page)).enemyInfos?.[0].hp).toBe(36);
   });
 
   test('攻击按钮蓄满后被系统取消不结算重击 (修整 B3)', async ({ page }) => {
@@ -399,19 +402,19 @@ test.describe('S2 (d): 触屏操作', () => {
       window.__SIDEVIEW_DEBUG__?.placeTestEnemy?.('elite', 270, 500, true);
     });
     const before = await getState(page);
-    expect(before.enemyInfos?.[0].hp).toBe(36);
+    expect(before.enemyInfos?.[0].hp).toBe(48);
     // 按住 650ms (已蓄满, 按下瞬间轻击 6 已出、30 血), 再系统取消: 不结算重击。
     await page.locator('#touch-btn-attack').dispatchEvent('pointerdown', { pointerId: 1 });
     await page.waitForTimeout(650);
     await page.locator('#touch-btn-attack').dispatchEvent('pointercancel', { pointerId: 1 });
     await page.waitForTimeout(300);
     const after = await getState(page);
-    expect(after.enemyInfos?.[0].hp).toBe(30);
+    expect(after.enemyInfos?.[0].hp).toBe(42);
     expect(after.heavyShakesApplied).toBe(before.heavyShakesApplied);
     // 取消后按钮仍可用: 再点按一次应正常命中 (再掉 6)。
     await page.locator('#touch-btn-attack').tap();
     await page.waitForTimeout(300);
-    expect((await getState(page)).enemyInfos?.[0].hp).toBe(24);
+    expect((await getState(page)).enemyInfos?.[0].hp).toBe(36);
   });
 
   test('翻滚中触屏按下后系统取消, 滚完不补刀 (修整 B1)', async ({ page }) => {
@@ -421,7 +424,7 @@ test.describe('S2 (d): 触屏操作', () => {
       window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(220, 478);
       window.__SIDEVIEW_DEBUG__?.placeTestEnemy?.('elite', 360, 500, true);
     });
-    expect((await getState(page)).enemyInfos?.[0].hp).toBe(36);
+    expect((await getState(page)).enemyInfos?.[0].hp).toBe(48);
     // 翻滚 0.3s: 滚中触屏按下攻击 (挂缓冲), 随即系统取消——滚完不得补刀。
     await page.keyboard.down('Shift');
     await page.waitForTimeout(100);
@@ -430,11 +433,11 @@ test.describe('S2 (d): 触屏操作', () => {
     await page.locator('#touch-btn-attack').dispatchEvent('pointercancel', { pointerId: 1 });
     await page.keyboard.up('Shift');
     await page.waitForTimeout(400);
-    expect((await getState(page)).enemyInfos?.[0].hp).toBe(36);
+    expect((await getState(page)).enemyInfos?.[0].hp).toBe(48);
     // 取消后按钮仍可用: 滚完点按一次应正常命中 (掉 6)。
     await page.locator('#touch-btn-attack').tap();
     await page.waitForTimeout(300);
-    expect((await getState(page)).enemyInfos?.[0].hp).toBe(30);
+    expect((await getState(page)).enemyInfos?.[0].hp).toBe(42);
   });
 
   test('翻滚期间按跳, 动作结束才起跳 (Codex r1 B3)', async ({ page }) => {
@@ -472,8 +475,8 @@ test.describe('S2 (d): 触屏操作', () => {
       undefined,
       { timeout: 5000 },
     );
-    // 再来一局 (360, 345) → 重开一局。
-    await tapGamePoint(page, 360, 345);
+    // 从结算同种子重开。
+    await page.getByRole('button', { name: '同种子重开 [R]' }).tap();
     await page.waitForFunction(
       () => window.__SIDEVIEW_DEBUG__?.getState().scene === 'SideGameScene',
       undefined,
@@ -481,17 +484,21 @@ test.describe('S2 (d): 触屏操作', () => {
     );
     expect((await getState(page)).hp).toBe(30);
 
-    // 再死一次, 返回标题 (600, 345) → 标题。
+    // 再次结算后开随机新一局。
     await page.evaluate(() => window.__SIDEVIEW_DEBUG__?.setHp(0));
     await page.waitForFunction(
       () => window.__SIDEVIEW_DEBUG__?.getState().scene === 'GameOverScene',
       undefined,
       { timeout: 5000 },
     );
-    await tapGamePoint(page, 600, 345);
+    const previous = (await getState(page)).seed;
+    await page.getByRole('button', { name: '新一局', exact: true }).tap();
     await page.waitForFunction(
-      () => window.__SIDEVIEW_DEBUG__?.getState().scene === 'TitleScene',
-      undefined,
+      (seed) => {
+        const state = window.__SIDEVIEW_DEBUG__?.getState();
+        return state?.scene === 'SideGameScene' && state.seed !== seed && state.roomIndex === 0;
+      },
+      previous,
       { timeout: 5000 },
     );
   });
@@ -505,7 +512,10 @@ test.describe('S2 (d): 触屏操作', () => {
       undefined,
       { timeout: 10000 },
     );
-    await tapGamePoint(page, 360, 345);
+    await page.getByRole('button', { name: '进夜市' }).tap();
+    await page.getByRole('button', { name: '点灯 · 1 油' }).tap();
+    await expect(page.getByRole('heading', { name: '长明灯 1/2' })).toBeVisible();
+    await page.getByRole('button', { name: '同种子重开 [R]' }).tap();
     // 重开后 stageCleared 复位、满血 (只等 scene === 'SideGameScene' 不够:
     // 胜利面板本身就在 SideGameScene 里, 须等 stageCleared 翻回 false 才算点了按钮)。
     await page.waitForFunction(
@@ -517,11 +527,11 @@ test.describe('S2 (d): 触屏操作', () => {
       { timeout: 5000 },
     );
     const after = await getState(page);
-    expect(after.hp).toBe(30);
+    expect(after.hp).toBe(35);
     expect(after.stageCleared).toBe(false);
   });
 
-  test('触屏点胜利面板「返回标题」回标题 (修整 S2)', async ({ page }) => {
+  test('触屏点胜利面板「新一局」换种子', async ({ page }) => {
     test.setTimeout(180000);
     await startGame(page, 1001);
     await clearStage(page);
@@ -530,10 +540,14 @@ test.describe('S2 (d): 触屏操作', () => {
       undefined,
       { timeout: 10000 },
     );
-    await tapGamePoint(page, 600, 345);
+    const previous = (await getState(page)).seed;
+    await page.getByRole('button', { name: '新一局', exact: true }).tap();
     await page.waitForFunction(
-      () => window.__SIDEVIEW_DEBUG__?.getState().scene === 'TitleScene',
-      undefined,
+      (seed) => {
+        const state = window.__SIDEVIEW_DEBUG__?.getState();
+        return state?.scene === 'SideGameScene' && state.seed !== seed && state.roomIndex === 0;
+      },
+      previous,
       { timeout: 5000 },
     );
   });

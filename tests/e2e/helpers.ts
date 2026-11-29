@@ -65,7 +65,7 @@ export async function clearCurrentRoom(page: Page): Promise<void> {
         await page.waitForTimeout(40);
         await page.keyboard.up('KeyD');
       }
-      await page.keyboard.press('KeyJ');
+      await pressKey(page, 'KeyJ');
       await page.waitForTimeout(280);
     } else {
       await page.waitForTimeout(100);
@@ -199,7 +199,7 @@ export async function pressKey(page: Page, key: string): Promise<void> {
   await page.keyboard.up(key);
 }
 
-/** 当前房间已清房时, 点一扇门进下一间。若精英房弹出霉运三选一，先选第 1 条再进门。 */
+/** 当前房间已清房时, 点一扇门进下一间。若杂货巷弹出霉运三选一，先选第 1 条再进门。 */
 export async function advanceRoom(page: Page, choice = 0): Promise<void> {
   const before = await getState(page);
   if (before.curseMenuOpen) {

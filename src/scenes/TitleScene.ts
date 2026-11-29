@@ -1,4 +1,5 @@
 import Phaser from 'phaser';
+import { loadMarket } from '../game/nightMarket.ts';
 import { ARENA_WIDTH, PLAYER_MAX_HP } from '../game/balance.ts';
 import { startBgm } from '../game/bgm.ts';
 import { addPixelText } from '../game/pixelFont.ts';
@@ -13,8 +14,23 @@ export class TitleScene extends Phaser.Scene {
   }
 
   create(): void {
+    let invalidWallet = false;
+    try {
+      const last = loadMarket().last;
+      if (last && last.page !== 'closed') {
+        this.scene.start('GameOverScene', { result: last, restore: true });
+        return;
+      }
+    } catch {
+      invalidWallet = true;
+    }
     ensureGameTextures(this);
     buildNightAlleyBackdrop(this, 0);
+    if (invalidWallet) {
+      addPixelText(this, ARENA_WIDTH / 2, 488, '夜市存档不可用', {
+        size: 12, color: PALETTE.silverBlue, origin: 0.5,
+      }).setDepth(11);
+    }
 
     this.add.image(190, 300, 'player_idle').setDepth(5);
     this.add.image(770, 300, 'enemy_paper').setFlipX(true).setDepth(5);

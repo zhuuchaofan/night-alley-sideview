@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { advanceRoom, clearCurrentRoom, getState, startGame } from './helpers.ts';
+import { pressKey, advanceRoom, clearCurrentRoom, getState, startGame } from './helpers.ts';
 
 test.describe('Night Alley S2 Slice (b): Contact, Separation & 6 Enemy Kinds', () => {
   test.beforeEach(async ({ page }) => {
@@ -367,7 +367,7 @@ test.describe('Night Alley S2 Slice (b): Contact, Separation & 6 Enemy Kinds', (
     await page.keyboard.down('KeyD');
     await page.waitForTimeout(40);
     await page.keyboard.up('KeyD');
-    await page.keyboard.press('KeyJ');
+    await pressKey(page, 'KeyJ');
     await page.waitForTimeout(200);
     let s = await getState(page);
     expect(s.enemiesAlive).toBe(0);
@@ -440,7 +440,7 @@ test.describe('Night Alley S2 Slice (b): Contact, Separation & 6 Enemy Kinds', (
       window.__SIDEVIEW_DEBUG__?.placeTestEnemy?.('elite', 332, 500, true);
     });
     const eliteStart = await getState(page);
-    expect(eliteStart.enemyInfos?.[0].hp).toBe(36);
+    expect(eliteStart.enemyInfos?.[0].hp).toBe(48);
     const hitstopsBefore = eliteStart.hitstopsApplied;
     const heavyShakesBefore = eliteStart.heavyShakesApplied;
 
@@ -451,7 +451,7 @@ test.describe('Night Alley S2 Slice (b): Contact, Separation & 6 Enemy Kinds', (
     const eliteAfterHeavy = await getState(page);
     expect(eliteAfterHeavy.hitstopsApplied).toBeGreaterThan(hitstopsBefore);
     expect(eliteAfterHeavy.heavyShakesApplied).toBeGreaterThan(heavyShakesBefore);
-    expect(eliteAfterHeavy.enemyInfos?.[0].hp).toBe(18);
+    expect(eliteAfterHeavy.enemyInfos?.[0].hp).toBe(30);
     expect(eliteAfterHeavy.enemyInfos?.[0].hitFlash).toBe(true);
     expect(eliteAfterHeavy.enemyInfos?.[0].knockX).not.toBe(0);
     expect(eliteAfterHeavy.enemyInfos![0].bodyRight - eliteAfterHeavy.enemyInfos![0].bodyLeft).toBe(28);
@@ -464,7 +464,7 @@ test.describe('Night Alley S2 Slice (b): Contact, Separation & 6 Enemy Kinds', (
 
     for (let i = 0; i < 6; i += 1) {
       await page.waitForTimeout(350);
-      await page.keyboard.press('KeyJ');
+      await pressKey(page, 'KeyJ');
       const cur = await getState(page);
       if (cur.enemiesAlive === 0) {
         break;
@@ -632,7 +632,7 @@ test.describe('Night Alley S2 Slice (b): Contact, Separation & 6 Enemy Kinds', (
       await page.keyboard.down('KeyD');
       await page.waitForTimeout(30);
       await page.keyboard.up('KeyD');
-      await page.keyboard.press('KeyJ');
+      await pressKey(page, 'KeyJ');
       await page.waitForTimeout(340);
     }
     const preKill = await getState(page);
@@ -670,7 +670,7 @@ test.describe('Night Alley S2 Slice (b): Contact, Separation & 6 Enemy Kinds', (
     expect(boltsBeforeKill).toBeGreaterThan(0);
     // 直接挥剑 (facing 在伤害循环的 KeyD 后已是朝右): 命中同步发生,
     // Boss 在挥剑处理前走不过 12px 间隙。
-    await page.keyboard.press('KeyJ');
+    await pressKey(page, 'KeyJ');
 
     await page.waitForFunction(
       () => window.__SIDEVIEW_DEBUG__?.getState().stageCleared === true,

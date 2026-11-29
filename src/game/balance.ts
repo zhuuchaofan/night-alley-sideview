@@ -342,10 +342,10 @@ export const SIDE_BOSS_CHASE_MS = 2000;
 export const SIDE_BOSS_CHASE_MS_P2 = 1200;
 /** Boss 冲撞命中伤害 (play-fix r1: 静态接触扣血移除后, 伤害集中到冲撞)。 */
 export const SIDE_BOSS_LUNGE_DAMAGE = 4;
-/** 精英预教短冲 ms (play-fix r1: 大魔面一次短冲+收招, 作 Boss 冲撞预教)。 */
-export const SIDE_ELITE_LUNGE_WINDUP_MS = 250;
+/** 精英预教短冲三段时长，单位 ms。 */
+export const SIDE_ELITE_LUNGE_WINDUP_MS = 450;
 export const SIDE_ELITE_LUNGE_MS = 280;
-export const SIDE_ELITE_RECOVER_MS = 500;
+export const SIDE_ELITE_RECOVER_MS = 650;
 export const SIDE_HEAVY_WIDTH = 140;
 export const SIDE_HEAVY_HEIGHT = 64;
 export const SIDE_HEAVY_DAMAGE = 12;
@@ -434,7 +434,7 @@ export function sideEnemyStatsForKind(kind: EnemyKind): SideEnemyConfig {
   if (kind === 'elite') {
     return {
       kind,
-      maxHp: base.maxHp, // Math.floor(8 * 4.5) = 36
+      maxHp: 48,
       speed: base.speed, // 55 * 0.85 = 46.75
       contactDamage: ENEMY_CONTACT_DAMAGE,
       attackCooldown: SIDE_ENEMY_CONTACT_COOLDOWN,
@@ -446,7 +446,7 @@ export function sideEnemyStatsForKind(kind: EnemyKind): SideEnemyConfig {
   }
   return {
     kind,
-    maxHp: base.maxHp,
+    maxHp: kind === 'lantern' ? 12 : base.maxHp,
     speed: base.speed,
     contactDamage: ENEMY_CONTACT_DAMAGE,
     attackCooldown: SIDE_ENEMY_CONTACT_COOLDOWN,
@@ -510,7 +510,7 @@ export const CURSE_DEFS: Record<CurseId, CurseDef> = {
   treasure_gather: {
     id: 'treasure_gather',
     name: '蓝 · 聚宝',
-    desc: '铜钱掉落 +1/只\n敌人接触伤害 +1（1→2）',
+    desc: '铜钱 +1/只 · 箱钱＋3\n敌人接触伤害 +1（1→2）',
     badge: '聚宝：钱+1 敌伤+1',
     color: '#4E739E',
     borderHex: 0x4e739e,
@@ -527,9 +527,9 @@ export interface ShopItemDef {
 }
 
 export const SHOP_ITEMS: readonly ShopItemDef[] = [
-  { id: 'heal', name: '买药', cost: 8, desc: '8 铜钱 · 回复 10 血（不超上限）' },
+  { id: 'heal', name: '买药', cost: 5, desc: '5 铜钱 · 回复 6 血（不超上限）' },
   { id: 'sword_up', name: '强化', cost: 10, desc: '10 铜钱 · 挥剑伤害 +2' },
-  { id: 'talisman_up', name: '符纸', cost: 6, desc: '6 铜钱 · 符纸伤害 +2' },
+  { id: 'talisman_up', name: '符纸', cost: 10, desc: '10 铜钱 · 符纸伤害 +2' },
 ];
 
 export const SHOP_COUNTER_X = 200;

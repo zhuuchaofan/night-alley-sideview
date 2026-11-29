@@ -10,6 +10,10 @@ describe('pixel font coverage for S2 labels', () => {
     const strings = [
       ...ROOM_TEMPLATES.map((t) => t.label),
       '继续前进',
+      '巷口 杂货巷 后巷 金箱 药铺 魔面坛 祠堂',
+      '轻击试探 · 蓄力或切形收尾',
+      '符纸打远 · 翻滚穿弹',
+      '跳开冲撞 · 落地反击',
       '柜台',
       '大心魔 · 狂暴',
       '狂暴',

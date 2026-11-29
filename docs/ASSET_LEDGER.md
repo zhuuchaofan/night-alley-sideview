@@ -3,7 +3,7 @@
 美术返工（itch.io Demo，2026-11-28）：全部手画像素点，AI 生图不用作正式像素素材。
 16 色主调色板（`src/game/pixelart.ts` 的 `PIXEL_PALETTE`），单图 ≤12 色。
 网格 32×32、每格 2px；矩形纹理按格数标注（行×列）。玩家全部帧脚底行 26、朝右画。
-字库：`src/data/pixel-font.json`，Fusion Pixel 12px，828 字形（2026-11-28 补 狂/暴 2 字）。
+字库：`src/data/pixel-font.json`，Fusion Pixel 12px，855 字形（新增的冲、地、坛、堂、尾、撞、杂、滚、祠、穿、长、炉为本轮手绘 12px 点阵）。
 
 修订轮（2026-11-28）：删 10 键（双形态/符纸 5 + Boss P2 手画 5）、补 6 键（另 `bg_sky`/`bg_houses` 改为 480×32 格长条）、平台 1 键拆 3 键；现总数 **95 键**（实测 `src/data/pixelart.ts` 的 `GAME_PIXEL_ART`，main 22 键 + 本轮新增 73 键）。
 
