@@ -128,10 +128,12 @@ test.describe('Night Alley S2 Slice (b): Contact, Separation & 6 Enemy Kinds', (
     const hits = (afterSecondHit.contactSignals ?? []).filter((s) => s.enemyId === overlapId);
     expect(hits.length).toBeGreaterThanOrEqual(2);
     const cooldownMs = hits[1].timeMs - hits[0].timeMs;
-    expect(cooldownMs).toBeGreaterThanOrEqual(1750 - 16);
-    // 上限放两帧 (33ms): 实测单帧可达 17ms, 1750+16 会把真 1.75s 误判;
-    // 1.5s 反例落在 1500–1517ms, 仍被下限 1734 挡住。
-    expect(cooldownMs).toBeLessThanOrEqual(1750 + 33);
+    // 下限 1750-50: 冷却按游戏内时间 (每帧 dt 钳制 50ms) 递减, 记录的 timeMs 是
+    // 帧时间戳; 负载下帧变粗 (单帧可达 50ms), 16ms 容差不够, 一次实测 1716ms。
+    // 1.5s 反例落在 1500–1517ms, 仍被下限 1700 挡住。
+    expect(cooldownMs).toBeGreaterThanOrEqual(1750 - 50);
+    // 上限放一粗帧 (50ms): 同上, 慢帧下墙钟间隔会比游戏内冷却长。
+    expect(cooldownMs).toBeLessThanOrEqual(1750 + 50);
 
     // 4. Roll i-frames: while rolling, the player strictly overlaps the enemy
     // yet takes no damage. All three facts are sampled together each frame,
@@ -489,7 +491,7 @@ test.describe('Night Alley S2 Slice (b): Contact, Separation & 6 Enemy Kinds', (
     // 4a. Phase 1 (Boss > 60 HP): single-bolt volleys only — no +3 jump in 4s.
     await page.evaluate(() => {
       window.__SIDEVIEW_DEBUG__?.setHp(30);
-      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(120, 478);
+      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(970, 478);
     });
     let phase1MaxStep = 0;
     let phase1SawBolt = false;
@@ -532,7 +534,7 @@ test.describe('Night Alley S2 Slice (b): Contact, Separation & 6 Enemy Kinds', (
     // 4c. Phase 2 (Boss ≤ 60 HP): one volley fires 3 bolts at once.
     await page.evaluate(() => {
       window.__SIDEVIEW_DEBUG__?.setHp(30);
-      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(120, 478);
+      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(970, 478);
     });
     let sawTripleVolley = false;
     let phase2PrevBolts = (await getState(page)).enemyBoltsAlive ?? 0;
@@ -645,7 +647,7 @@ test.describe('Night Alley S2 Slice (b): Contact, Separation & 6 Enemy Kinds', (
     let boltsBeforeKill = 0;
     for (let attempt = 0; attempt < 5; attempt += 1) {
       await page.evaluate(() => {
-        window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(120, 478);
+        window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(970, 478);
         window.__SIDEVIEW_DEBUG__?.setHp(30);
       });
       await page.waitForFunction(

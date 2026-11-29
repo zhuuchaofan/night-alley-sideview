@@ -290,20 +290,19 @@ export const PLATFORM_TILE_MID_WIDTH = 64;
 
 /**
  * 纯函数: 平台三段式布局 (设计文档 §3.4)。
- * 左端 64 + 中段若干 + 右端 64; 余数只由中段裁切 (最后一段中段不足 64 时按余数宽显示),
- * 左/右端完整保留, 不得出现半块端件。要求 widthPx > 128 (两端放得下)。
+ * 常规平台保留完整的 64px 端盖，余宽由中段补齐。
+ * 窄平台各保留一半宽度给端盖，从内侧裁切。
  */
 export function computePlatformTileLayout(widthPx: number): PlatformTileSegment[] {
-  if (widthPx <= PLATFORM_TILE_END_WIDTH * 2) {
-    throw new RangeError(
-      `Platform width ${widthPx} is too narrow for two ${PLATFORM_TILE_END_WIDTH}px end tiles`,
-    );
+  if (!Number.isSafeInteger(widthPx) || widthPx < 2) {
+    throw new RangeError(`Invalid platform width ${widthPx}`);
   }
+  const endWidth = Math.min(PLATFORM_TILE_END_WIDTH, Math.floor(widthPx / 2));
   const segments: PlatformTileSegment[] = [
-    { key: 'tile_platform_left', offsetX: 0, width: PLATFORM_TILE_END_WIDTH },
+    { key: 'tile_platform_left', offsetX: 0, width: endWidth },
   ];
-  let offsetX = PLATFORM_TILE_END_WIDTH;
-  let midRemaining = widthPx - PLATFORM_TILE_END_WIDTH * 2;
+  let offsetX = endWidth;
+  let midRemaining = widthPx - endWidth * 2;
   while (midRemaining > 0) {
     const width = Math.min(PLATFORM_TILE_MID_WIDTH, midRemaining);
     segments.push({ key: 'tile_platform_mid', offsetX, width });
@@ -312,8 +311,8 @@ export function computePlatformTileLayout(widthPx: number): PlatformTileSegment[
   }
   segments.push({
     key: 'tile_platform_right',
-    offsetX: widthPx - PLATFORM_TILE_END_WIDTH,
-    width: PLATFORM_TILE_END_WIDTH,
+    offsetX: widthPx - endWidth,
+    width: endWidth,
   });
   return segments;
 }
@@ -496,11 +495,12 @@ export function buildNightAlleyBackdrop(scene: Phaser.Scene, topY: number, stree
 /** 房间布景只使用色板色和 2px 对齐的色块。由房间负责销毁。 */
 export function drawAlleyRoom(
   scene: Phaser.Scene,
-  { type, platforms }: RoomTemplate,
+  { type, platforms, width }: RoomTemplate,
   slot: number,
 ): Phaser.GameObjects.GameObject[] {
   const objects: Phaser.GameObjects.GameObject[] = [];
-  let wall = scene.add.graphics().setDepth(2.5);
+  const sceneryX = type === 'boss' ? width - ARENA_WIDTH : 0;
+  let wall = scene.add.graphics().setPosition(sceneryX, 0).setDepth(2.5);
   const floor = scene.add.graphics().setDepth(4.5);
   objects.push(wall, floor);
 
@@ -511,7 +511,7 @@ export function drawAlleyRoom(
     wall.fillStyle(color, alpha).fillPoints(vertices.map(([x, y]) => ({ x, y })), true);
   };
   const prop = (key: PixelArtKey, x: number, y: number, depth = 3, scale = 1, alpha = 1): void => {
-    objects.push(scene.add.image(x, y, key).setDepth(depth).setScale(scale).setAlpha(alpha));
+    objects.push(scene.add.image(x + sceneryX, y, key).setDepth(depth).setScale(scale).setAlpha(alpha));
   };
 
   const brick = (x: number, y: number, width: number, bottom: number): void => {
@@ -640,7 +640,7 @@ export function drawAlleyRoom(
     rect(0x2e2118, 152, 442, 6, 4);
     rect(0x8a5a33, 140, 426, 2, 14);
     rect(0xb03a2e, 140, 426, 2, 2);
-    const smoke = scene.add.image(140, 388, 'decor_smoke')
+    const smoke = scene.add.image(sceneryX + 140, 388, 'decor_smoke')
       .setDepth(3).setDisplaySize(24, 76).setAlpha(0.48);
     objects.push(smoke);
     paper(151, 432);
@@ -845,6 +845,6 @@ export function drawAlleyRoom(
   objects.push(wall);
   const [left, right] = edges[type];
   seam(0, left);
-  seam(896, right);
+  seam(width - 64, right);
   return objects;
 }

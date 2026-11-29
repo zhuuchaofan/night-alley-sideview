@@ -25,11 +25,13 @@ export interface TouchControlCallbacks {
   onDash(): void;
   onSwitchForm(): void;
   onOpenShop(): void;
+  onUseDoor(choice: number): void;
 }
 
 export interface TouchOverlay {
   setEnabled(enabled: boolean): void;
   setShopAvailable(available: boolean): void;
+  setDoorTarget(target: { x: number; y: number; label: string; choice: number } | null): void;
   destroy(): void;
 }
 
@@ -247,6 +249,18 @@ export function createTouchOverlay(
   zone.addEventListener('pointerup', endStick, { signal });
   zone.addEventListener('pointercancel', endStick, { signal });
 
+  const doorButton = document.createElement('button');
+  doorButton.id = 'touch-btn-door';
+  doorButton.type = 'button';
+  doorButton.hidden = true;
+  doorButton.style.cssText = 'position:absolute;width:max(44px,6.667%);height:max(44px,11.852%);' +
+    'transform:translate(-50%,-50%);background:transparent;border:0;pointer-events:auto;touch-action:none';
+  let doorChoice: number | null = null;
+  doorButton.addEventListener('click', () => {
+    if (doorChoice !== null) cb.onUseDoor(doorChoice);
+  }, { signal });
+  root.appendChild(doorButton);
+
   container.appendChild(root);
 
   let enabled = true;
@@ -272,6 +286,15 @@ export function createTouchOverlay(
     setShopAvailable(available: boolean): void {
       shopAvailable = available;
       applyShopVisibility();
+    },
+    setDoorTarget(target): void {
+      doorChoice = target?.choice ?? null;
+      doorButton.hidden = target === null;
+      if (target) {
+        doorButton.style.left = `${target.x * 100}%`;
+        doorButton.style.top = `${target.y * 100}%`;
+        doorButton.setAttribute('aria-label', target.label);
+      }
     },
     destroy(): void {
       abort.abort();

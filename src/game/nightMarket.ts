@@ -19,6 +19,10 @@ export interface Outcome {
   won: boolean;
   room: string;
   cause: string;
+  stageVersion?: number;
+  slot?: number;
+  branch?: number | null;
+  segment?: number;
   kills: number;
   coins: number;
   oil: number;

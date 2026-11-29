@@ -35,7 +35,8 @@ export async function startGame(page: Page, seed?: number): Promise<void> {
     throw new Error('Canvas bounding box is empty');
   }
   await page.mouse.click(box.x + (480 / 960) * box.width, box.y + (300 / 540) * box.height);
-  await page.waitForFunction(() => window.__SIDEVIEW_DEBUG__?.getState().scene === 'SideGameScene');
+  await page.waitForFunction(() => window.__SIDEVIEW_DEBUG__?.getState().scene === 'SideGameScene',
+    undefined, { timeout: 5000 });
 }
 
 /** 杀光当前房间的敌人 (瞬移到最近敌人身旁挥剑)。零敌人房直接返回。
@@ -51,7 +52,7 @@ export async function clearCurrentRoom(page: Page): Promise<void> {
       await page.evaluate(
         ({ ex, eb }) => {
           window.__SIDEVIEW_DEBUG__?.setHp(30);
-          const px = ex > 110 ? ex - 32 : ex + 32;
+          const px = ex > 110 ? ex - 22 : ex + 22;
           window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(px, eb - 22);
         },
         { ex: target.x, eb: target.bodyBottom },
@@ -108,15 +109,23 @@ export async function clickGamePoint(page: Page, gx: number, gy: number): Promis
   await page.mouse.click(box.x + (gx / 960) * box.width, box.y + (gy / 540) * box.height);
 }
 
-/** 点一扇门: 双门时 choice 0 = 左 (740) / 1 = 右 (830); 单门时点 785。 */
-export async function clickDoor(page: Page, choice: number): Promise<void> {
-  await waitForDoorsRegistered(page);
-  const state = await getState(page);
-  const gx = state.doors.length === 2 ? (choice === 0 ? 740 : 830) : 785;
-  await clickGamePoint(page, gx, 455);
+export async function standAtDoor(page: Page, choice: number): Promise<void> {
+  const door = (await getState(page)).doors.find((d) => d.choice === choice)!;
+  await page.evaluate(({ x, surfaceY }) => {
+    window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(x, surfaceY - 22);
+  }, door);
+  await page.waitForFunction(() => window.__SIDEVIEW_DEBUG__?.getState().grounded);
 }
 
-/** 在同一 JS 任务里向 canvas 派发两个合成 mousedown (确定性同帧双提交)。 */
+export async function clickDoor(page: Page, choice: number): Promise<void> {
+  await waitForDoorsRegistered(page);
+  await standAtDoor(page, choice);
+  const state = await getState(page);
+  const door = state.doors[choice];
+  await clickGamePoint(page, door.x - (state.cameraX ?? 0), door.y);
+}
+
+/** 在同一 JS 任务里派发两个鼠标按下事件。 */
 export async function dispatchTwoDoorClicks(page: Page): Promise<void> {
   await page.evaluate(() => {
     const canvas = document.querySelector('canvas');
@@ -124,10 +133,13 @@ export async function dispatchTwoDoorClicks(page: Page): Promise<void> {
       throw new Error('no canvas');
     }
     const rect = canvas.getBoundingClientRect();
-    for (const [gx, gy] of [
-      [740, 455],
-      [830, 455],
-    ]) {
+    const state = window.__SIDEVIEW_DEBUG__!.getState();
+    const e = { bubbles: true, key: 'e', code: 'KeyE', keyCode: 69 };
+    window.dispatchEvent(new KeyboardEvent('keydown', e));
+    setTimeout(() => window.dispatchEvent(new KeyboardEvent('keyup', e)), 100);
+    for (const door of state.doors) {
+      const gx = door.x - (state.cameraX ?? 0);
+      const gy = door.y;
       canvas.dispatchEvent(
         new MouseEvent('mousedown', {
           bubbles: true,
@@ -142,7 +154,7 @@ export async function dispatchTwoDoorClicks(page: Page): Promise<void> {
 
 export async function waitForRoomIndex(page: Page, index: number): Promise<void> {
   await page.waitForFunction(
-    (idx) => window.__SIDEVIEW_DEBUG__?.getState().roomIndex === idx,
+    (idx) => window.__SIDEVIEW_DEBUG__?.getState().roomIndex === idx && !window.__SIDEVIEW_DEBUG__?.getState().transitioning,
     index,
     { timeout: 10000 },
   );
@@ -161,7 +173,7 @@ export async function walkRightToX(
     return await page.evaluate(
       async ({ tx, ri }) => {
         const dbg = window.__SIDEVIEW_DEBUG__!;
-        for (let i = 0; i < 160; i += 1) {
+        for (let i = 0; i < 380; i += 1) {
           const s = dbg.getState();
           if (s.roomIndex !== ri) {
             return 'room-changed' as const;
@@ -184,9 +196,7 @@ export async function walkRightToX(
  * Phaser 的 JustDown 漏掉（keydown 与 keyup 落在同一帧内，update 轮询
  * 前就被 keyup 清掉——仓库里 Space/K 跳跃已有同样教训）。 */
 export async function pressDoorConfirm(page: Page): Promise<void> {
-  await page.keyboard.down('KeyE');
-  await page.waitForTimeout(100);
-  await page.keyboard.up('KeyE');
+  await pressKey(page, 'KeyE');
 }
 
 /** 按住约 100ms 再松开的通用按键（菜单键 F/Digit/Q/Escape 用）。

@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import {
   advanceRoom,
   clearCurrentRoom,
-  clickDoor,
+  clickGamePoint,
   getState,
   pressKey,
   startGame,
@@ -13,8 +13,8 @@ test.describe('S2 (c): 双形态 + 轻量霉运 + 商店 + 灯油/心魔核', ()
     await startGame(page, 1001);
     await page.evaluate(() => {
       window.__SIDEVIEW_DEBUG__?.clearEnemies?.();
-      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(220, 478);
-      window.__SIDEVIEW_DEBUG__?.placeTestEnemy?.('elite', 270, 500, true);
+      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(320, 478);
+      window.__SIDEVIEW_DEBUG__?.placeTestEnemy?.('elite', 370, 500, true);
     });
 
     const before = await getState(page);
@@ -95,7 +95,7 @@ test.describe('S2 (c): 双形态 + 轻量霉运 + 商店 + 灯油/心魔核', ()
       window.__SIDEVIEW_DEBUG__?.enterTemplate?.('shop-1');
       window.__SIDEVIEW_DEBUG__?.setHp(24);
       window.__SIDEVIEW_DEBUG__?.setCoins?.(4);
-      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(200, 478);
+      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(864, 478);
     });
     await page.waitForFunction(
       () => window.__SIDEVIEW_DEBUG__?.getState().roomCleared === true,
@@ -136,7 +136,7 @@ test.describe('S2 (c): 双形态 + 轻量霉运 + 商店 + 灯油/心魔核', ()
     await pressKey(page, 'KeyF');
     await page.waitForFunction(() => window.__SIDEVIEW_DEBUG__?.getState().shopMenuOpen === true);
     const beforeClick = await getState(page);
-    await clickDoor(page, 0);
+    await clickGamePoint(page, beforeClick.doors[0].x - beforeClick.cameraX!, beforeClick.doors[0].y);
     await page.waitForTimeout(300);
     s = await getState(page);
     expect(s.roomIndex).toBe(beforeClick.roomIndex);
@@ -157,7 +157,7 @@ test.describe('S2 (c): 双形态 + 轻量霉运 + 商店 + 灯油/心魔核', ()
     const menuState = await getState(page);
     expect(menuState.curseMenuOpen).toBe(true);
     expect(menuState.paused).toBe(true);
-    expect(menuState.doors).toHaveLength(0);
+    expect(menuState.doors.map(({ label }) => label)).toEqual(['后巷', '金箱']);
 
     await page.evaluate(() => window.__SIDEVIEW_DEBUG__?.setHp(4));
     await pressKey(page, 'Digit1');
@@ -255,7 +255,7 @@ test.describe('S2 (c): 双形态 + 轻量霉运 + 商店 + 灯油/心魔核', ()
       window.__SIDEVIEW_DEBUG__?.enterTemplate?.('shop-1');
       window.__SIDEVIEW_DEBUG__?.setHp(15);
       window.__SIDEVIEW_DEBUG__?.setCoins?.(25);
-      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(200, 478);
+      window.__SIDEVIEW_DEBUG__?.teleportPlayer?.(864, 478);
     });
 
     // 买药（8 铜钱 -> 回 10 血），play-fix r1：买完留在店里，菜单仍开
