@@ -60,7 +60,7 @@ import {
   sideEnemyStatsForKind,
 } from '../game/balance.ts';
 import { addPixelText } from '../game/pixelFont.ts';
-import { buildNightAlleyBackdrop, computePlatformTileLayout, drawEntranceAlley, ensureGameTextures, PALETTE } from '../game/pixelart.ts';
+import { buildNightAlleyBackdrop, computePlatformTileLayout, drawAlleyRoom, ensureGameTextures, PALETTE } from '../game/pixelart.ts';
 import {
   applySideKnockbackImpulse,
   canMergeSideDamageNumber,
@@ -149,6 +149,7 @@ interface EnemyUnit {
   appliedKnockY: number;
   /** 敌人自己的碰撞体 (地面 + 平台); 敌人销毁时显式 destroy, 不留残留。 */
   colliders: Phaser.Physics.Arcade.Collider[];
+  shadow?: Phaser.GameObjects.Ellipse;
 }
 
 interface EnemyBolt {
@@ -367,7 +368,7 @@ export class SideGameScene extends Phaser.Scene {
   create(data?: { seed?: number }): void {
     this.resetState();
     ensureGameTextures(this);
-    buildNightAlleyBackdrop(this, 0);
+    buildNightAlleyBackdrop(this, 0, false);
 
     this.physics.world.setBounds(
       SIDE_WALL_WIDTH,
@@ -696,7 +697,6 @@ export class SideGameScene extends Phaser.Scene {
       .tileSprite(0, SIDE_GROUND_Y, ARENA_WIDTH, 40, 'tile_ground')
       .setOrigin(0, 0)
       .setDepth(4);
-    this.add.rectangle(ARENA_WIDTH / 2, SIDE_GROUND_Y + 2, ARENA_WIDTH, 4, 0x8a5a33).setDepth(5);
     this.groundGroup.add(ground);
 
     this.platforms = this.physics.add.staticGroup();
@@ -1179,6 +1179,9 @@ export class SideGameScene extends Phaser.Scene {
       appliedKnockX: 0,
       appliedKnockY: 0,
       colliders,
+      shadow: kind === 'elite'
+        ? this.add.ellipse(footX, surfaceY, 58, 8, 0x17120c, 0.88).setDepth(6)
+        : undefined,
     });
   }
 
@@ -1188,6 +1191,7 @@ export class SideGameScene extends Phaser.Scene {
       collider.destroy();
     }
     enemy.colliders = [];
+    enemy.shadow?.destroy();
     enemy.sprite.destroy();
   }
 
@@ -1233,7 +1237,7 @@ export class SideGameScene extends Phaser.Scene {
       this.roomDecor.push(chest);
     }
 
-    this.buildRoomDecor(template.type);
+    this.roomDecor.push(...drawAlleyRoom(this, template));
 
     this.resetPlayerForRoom();
     for (const s of template.spawns) {
@@ -1244,7 +1248,10 @@ export class SideGameScene extends Phaser.Scene {
     if (template.coins) {
       for (const c of template.coins) {
         for (let i = 0; i < c.n; i += 1) {
-          this.spawnCoinDrop(c.x + (i - (c.n - 1) / 2) * 12, c.y);
+          const coin = this.spawnCoinDrop(c.x + (i - (c.n - 1) / 2) * 12, c.y);
+          if (template.type === 'chest') {
+            coin.setAlpha(i >= c.n - 2 ? 0.92 : 0.32);
+          }
         }
       }
     }
@@ -1376,67 +1383,6 @@ export class SideGameScene extends Phaser.Scene {
       this.roomBannerTimer = undefined;
       this.roomBannerText.setVisible(false);
     });
-  }
-
-  /** 房间装饰 (无碰撞, depth 2–4, 进 roomDecor 由 clearRoomState 销毁)。
-   * 禁区: 平台顶面、生成点脚底、门区 x 710–860、玩家出生点 x≈100 一带。
-   * 药柜抽屉墙无现成纹理: 用小矩形格阵在右侧墙面带画一个; 悬挂药草束无纹理, 跳过。 */
-  private buildRoomDecor(type: RoomTemplate['type']): void {
-    const decor = (key: string, x: number, y: number, depth: number): void => {
-      this.roomDecor.push(this.add.image(x, y, key).setDepth(depth));
-    };
-    if (type === 'entrance') {
-      this.roomDecor.push(...drawEntranceAlley(this));
-      this.roomDecor.push(this.add.rectangle(110, 368, 64, 20, 0x2e2118)
-        .setStrokeStyle(2, 0x5a3a22).setDepth(3));
-      this.roomDecor.push(addPixelText(this, 110, 368, '87-12', {
-        size: 12, color: PALETTE.oldPaper, origin: 0.5,
-      }).setDepth(3));
-      decor('sign_alley', 172, 108, 3);
-    } else if (type === 'combat') {
-      decor('decor_crate', 40, 488, 4);
-      decor('decor_basket', 920, 492, 4);
-      decor('decor_clothesline', 480, 130, 3);
-      decor('decor_notice', 40, 260, 3);
-      decor('decor_clutter', 200, 496, 4);
-    } else if (type === 'chest') {
-      decor('decor_candle', 560, 484, 4);
-    } else if (type === 'shop') {
-      decor('sign_medicine', 184, 378, 3);
-      decor('decor_candle', 110, 484, 4);
-      // 药柜抽屉墙: 右侧墙面带 (x 896–960) 的小抽屉格阵, 背景装饰非精灵。
-      for (let row = 0; row < 4; row += 1) {
-        for (let col = 0; col < 3; col += 1) {
-          const cell = this.add
-            .rectangle(904 + col * 18, 240 + row * 16, 16, 12, 0x5a3a22)
-            .setStrokeStyle(1, 0xc9973f)
-            .setDepth(2);
-          this.roomDecor.push(cell);
-        }
-      }
-    } else if (type === 'elite') {
-      decor('decor_altar', 40, 488, 4);
-      decor('decor_candle', 73, 488, 4);
-      decor('decor_talisman', 41, 304, 3);
-      decor('decor_mask', 40, 440, 3);
-    } else if (type === 'boss') {
-      this.roomDecor.push(this.add.rectangle(480, 464, 60, 72, 0x2e2118)
-        .setStrokeStyle(4, 0x5a3a22).setDepth(2));
-      this.roomDecor.push(this.add.image(480, 500, 'decor_gate')
-        .setOrigin(0.5, 1).setDepth(3));
-      // 供桌放中央走道之外 (左墙根一带), 不挡 Boss 房中央。
-      decor('decor_offering_table', 200, 488, 4);
-      const smoke = this.add.image(200, 448, 'decor_smoke').setDepth(3);
-      this.roomDecor.push(smoke);
-      this.tweens.add({
-        targets: smoke,
-        y: 408,
-        alpha: 0,
-        duration: 4000,
-        ease: 'Sine.easeOut',
-        repeat: -1,
-      });
-    }
   }
 
   /** 商店房只摆柜台, 不卖货 (购买是切片 (c))。柜台无碰撞体, 不挡移动。 */
@@ -2211,7 +2157,7 @@ export class SideGameScene extends Phaser.Scene {
     }
   }
 
-  private spawnCoinDrop(x: number, y: number, kind: PickupKind = 'coin'): void {
+  private spawnCoinDrop(x: number, y: number, kind: PickupKind = 'coin'): Phaser.GameObjects.Image {
     // Render-only scatter: the logical position stays at the drop point
     // (enemy feet) and only the visual arc moves, decaying back to zero.
     const scatter = computeSideCoinScatterVelocity();
@@ -2236,6 +2182,7 @@ export class SideGameScene extends Phaser.Scene {
       scatterTimer: scatter.duration,
       scatterMax: scatter.duration,
     });
+    return coin;
   }
 
   /** Floating number for the player (simple path; enemy hits merge instead). */
@@ -2352,6 +2299,10 @@ export class SideGameScene extends Phaser.Scene {
    */
   private applyRenderOffsets(): void {
     for (const enemy of this.enemies) {
+      if (enemy.shadow) {
+        const body = enemy.sprite.body as Phaser.Physics.Arcade.Body;
+        enemy.shadow.setPosition(enemy.sprite.x, body.bottom).setVisible(body.blocked.down || body.touching.down);
+      }
       if (enemy.knockX !== 0 || enemy.knockY !== 0) {
         enemy.sprite.x += enemy.knockX;
         enemy.sprite.y += enemy.knockY;
@@ -2863,13 +2814,13 @@ export class SideGameScene extends Phaser.Scene {
       } else if (enemy.boltTimer > 0 && enemy.kind === 'boss') {
         enemy.sprite.setTexture(p2 ? 'enemy_boss_p2_bolt_1' : 'enemy_boss_bolt_1');
       } else if (enemy.lungeTimer > 0 && (enemy.kind === 'swift' || enemy.kind === 'boss')) {
-        enemy.sprite.setTexture(
-          enemy.kind === 'swift'
-            ? 'enemy_swift_lunge_1'
-            : p2
-              ? 'enemy_boss_p2_lunge_1'
-              : 'enemy_boss_lunge_1',
-        );
+        if (enemy.kind === 'swift') {
+          enemy.sprite.setTexture('enemy_swift_lunge_1');
+        } else {
+          // 前段头肩先出，后段背纸追上。沿用冲锋计时，只切纹理。
+          const frame = enemy.lungeTimer > 0.26 ? 1 : 2;
+          enemy.sprite.setTexture(p2 ? `enemy_boss_p2_lunge_${frame}` : `enemy_boss_lunge_${frame}`);
+        }
       } else if (enemy.windupTimer > 0 && (enemy.kind === 'swift' || enemy.kind === 'boss')) {
         enemy.sprite.setTexture(
           enemy.kind === 'swift'

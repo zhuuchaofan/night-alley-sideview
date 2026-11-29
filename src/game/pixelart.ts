@@ -1,6 +1,8 @@
 import type Phaser from 'phaser';
 import { GAME_PIXEL_ART, PixelArtKey } from '../data/pixelart.ts';
 import { ARENA_HEIGHT, ARENA_WIDTH } from './balance.ts';
+import { addPixelText } from './pixelFont.ts';
+import type { RoomTemplate } from './rooms.ts';
 
 /**
  * 16 色主调色板索引表（0–F），严格对应 ART_STYLE.md。
@@ -252,17 +254,7 @@ export const EVOLVED_LANTERN_PALETTE = remapPalette({
   13: PALETTE.jadeGreen, // #4E7A5A
 });
 
-/**
- * Boss 阶段 2 换色 (设计文档 §1.2, v2: 不手画, 代码调色板替换):
- * 从 5 张 P1 帧按调色板替换生成 `enemy_boss_p2_*`。P1 帧实测 (src/data/pixelart.ts):
- * - 双眼: 5 号灯黄, rows 7–8 两处 `555` (冲锋帧 rows 11–12, 下蹲移位) → 朱红 D,
- *   与袍身同色, 即炽红眼; 蓄势帧胸口亮光里的 5 也一并变红 (余烬胸光)。
- * - 犄角描边: 3 号铜棕, 只出现在犄角行 (rows 2–3, 冲锋帧 rows 6–7) → 灯黄 5。
- * - 袍身暗结: 9 号深蓝, 袍身 rows 16/19 两处 `99` (冲锋帧无) → 黄铜 4。
- * 其余序号 (0 描边、4 犄角、6/7 火光与齿、D 袍身) 不动。
- * 注意: 调色板替换是整序号换色, 做不出 v1 手画版的两处逐像素改动
- * (犄角尖多出的 1 格 5、袍摆底行的 5/4 点状余烬边), 以本映射为准。
- */
+/** 二阶段沿用一阶段姿势，把眼窝余火、近角铜边和胸前纸结换色。 */
 export const BOSS_P2_PALETTE = remapPalette({
   3: PALETTE.lanternYellow, // 犄角描边 3 → 灯黄 5
   5: PALETTE.vermilion, // 双眼 5 → 朱红 D
@@ -350,8 +342,7 @@ export function ensureGameTextures(scene: Phaser.Scene): void {
     EVOLVED_LANTERN_PALETTE,
   );
 
-  // Boss 阶段 2: 由 P1 帧调色板替换生成 (数据文件里的手画 P2 键删除后由这里注册;
-  // pixelRowsToTexture 在纹理已存在时直接返回, 故删除前后都正确)。
+  // Boss 阶段 2 复用一阶段各帧的轮廓。
   pixelRowsToTexture(
     scene,
     'enemy_boss_p2_walk_1',
@@ -383,6 +374,13 @@ export function ensureGameTextures(scene: Phaser.Scene): void {
     BOSS_P2_PALETTE,
   );
 
+  pixelRowsToTexture(
+    scene,
+    'enemy_boss_p2_lunge_2',
+    GAME_PIXEL_ART.enemy_boss_lunge_2,
+    BOSS_P2_PALETTE,
+  );
+
   pixelRowsToSilhouetteTexture(scene, 'player_hit', GAME_PIXEL_ART.player_idle, PALETTE.vermilion);
   pixelRowsToTexture(scene, 'enemy_paper_hit', GAME_PIXEL_ART.enemy_paper, remapPalette({
     15: PALETTE.candleLight,
@@ -407,7 +405,7 @@ export function ensureGameTextures(scene: Phaser.Scene): void {
  * 且 bg_houses 全不透明会把天空整层盖住; 两带下方露出的画布底色 #10182B
  * 与天空素色 (调色板 8) 是同一色, 视觉上连续。
  */
-export function buildNightAlleyBackdrop(scene: Phaser.Scene, topY: number): void {
+export function buildNightAlleyBackdrop(scene: Phaser.Scene, topY: number, streetLanterns = true): void {
   const areaHeight = ARENA_HEIGHT - topY;
   // L0 远景: 夜空一带 + 云烟漂移 (64px 一循环, 64s 走完 = 1px/s, 循环接缝无痕)。
   scene.add.tileSprite(0, topY, ARENA_WIDTH, 64, 'bg_sky').setOrigin(0, 0).setDepth(0);
@@ -445,7 +443,7 @@ export function buildNightAlleyBackdrop(scene: Phaser.Scene, topY: number): void
 
   // Wall lanterns with a short, dim arc below the body.
   const lanternYs = topY > 0 ? [185, 415] : [165, 395];
-  for (const ly of lanternYs) {
+  for (const ly of streetLanterns ? lanternYs : []) {
     scene.add.image(47, ly + 2, 'lantern_glow').setAlpha(0.45).setDepth(2);
     const leftLantern = scene.add.image(40, ly, 'wall_lantern').setDepth(3);
     scene.tweens.add({
@@ -495,98 +493,256 @@ export function buildNightAlleyBackdrop(scene: Phaser.Scene, topY: number): void
     .setDepth(3);
 }
 
-/** 入口巷的立面、梁柱和受光。每笔对齐 2px 网格，均为纯视觉层。 */
-export function drawEntranceAlley(scene: Phaser.Scene): Phaser.GameObjects.Graphics[] {
-  const background = scene.add.graphics().setDepth(1.5);
-  const facade = scene.add.graphics().setDepth(2.5);
-  const pavement = scene.add.graphics().setDepth(5);
-  const rect = (target: Phaser.GameObjects.Graphics, color: number, x: number, y: number,
-    w: number, h: number, alpha = 1): void => {
-    target.fillStyle(color, alpha).fillRect(x, y, w, h);
+/** 房间布景只使用色板色和 2px 对齐的色块。由房间负责销毁。 */
+export function drawAlleyRoom(
+  scene: Phaser.Scene,
+  { type, platforms }: RoomTemplate,
+): Phaser.GameObjects.GameObject[] {
+  const objects: Phaser.GameObjects.GameObject[] = [];
+  const wall = scene.add.graphics().setDepth(2.5);
+  const floor = scene.add.graphics().setDepth(4.5);
+  objects.push(wall, floor);
+
+  const rect = (color: number, x: number, y: number, w: number, h: number, alpha = 1): void => {
+    wall.fillStyle(color, alpha).fillRect(x, y, w, h);
+  };
+  const shape = (color: number, vertices: [number, number][], alpha = 1): void => {
+    wall.fillStyle(color, alpha).fillPoints(vertices.map(([x, y]) => ({ x, y })), true);
+  };
+  const prop = (key: PixelArtKey, x: number, y: number, depth = 3, scale = 1, alpha = 1): void => {
+    objects.push(scene.add.image(x, y, key).setDepth(depth).setScale(scale).setAlpha(alpha));
   };
 
-  // 中腰的错落屋面。檐口下只留暗窗和墙缝，地面交战带收掉纹理。
-  const roofs = [
-    { x: 64, ridge: 214, w: 252, y: 212 },
-    { x: 274, ridge: 394, w: 262, y: 160 },
-    { x: 496, ridge: 648, w: 272, y: 194 },
-    { x: 726, ridge: 834, w: 170, y: 228 },
-  ];
-  for (const { x, ridge, w, y } of roofs) {
-    rect(background, 0x1b2a4a, x + 14, y + 42, w - 28, 500 - y - 42, 0.43);
-    rect(background, 0x1b2a4a, ridge - 10, y - 14, 20, 22);
-    rect(background, 0x1b2a4a, ridge - 14, y - 16, 28, 4);
-    for (let step = 0; step < 12; step += 1) {
-      const left = x + (11 - step) * 8;
-      const right = x + w - (11 - step) * 6;
-      rect(background, 0x1b2a4a, left, y + step * 4, right - left, 4);
-      rect(background, 0x2e4a73, left, y + step * 4, 10, 2, 0.35);
-      rect(background, 0x2e4a73, right - 8, y + step * 4, 8, 2, 0.25);
+  const brick = (x: number, y: number, width: number, bottom: number): void => {
+    rect(0x1b2a4a, x, y, width, bottom - y, 0.64);
+    for (let row = y + 16; row < bottom; row += 22) {
+      rect(0x10182b, x, row, width, 2, 0.56);
+      for (let col = x + ((row - y) % 4 === 0 ? 28 : 52); col < x + width; col += 76) {
+        rect(0x10182b, col, row, 2, Math.min(22, bottom - row), 0.56);
+      }
     }
-    rect(background, 0x10182b, x - 4, y + 48, w + 8, 8);
-    rect(background, 0x2e4a73, x, y + 44, w, 2, 0.4);
-    for (let tile = x + 4; tile < x + w - 8; tile += 12) {
-      rect(background, 0x2e4a73, tile, y + 46, 4, 4, 0.25);
+  };
+
+  const window = (x: number, y: number, w: number, h: number): void => {
+    rect(0x10182b, x, y, w, h);
+    rect(0x17120c, x + 4, y + 4, w - 8, h - 10);
+    rect(0x1b2a4a, x + 6, y + h - 10, w - 12, 4);
+    rect(0x10182b, x + w / 2, y + 4, 4, h - 6);
+  };
+
+  const roof = (x: number, y: number, w: number): void => {
+    rect(0x10182b, x, y, w, 12);
+    rect(0x2e4a73, x + 6, y, w - 12, 2, 0.72);
+    for (let tile = x + 8; tile < x + w - 6; tile += 14) {
+      rect(0x1b2a4a, tile, y + 4, 8, 6);
     }
-    for (const winX of [x + 68, x + 126]) {
-      rect(background, 0x10182b, winX, y + 74, 30, 34);
-      rect(background, 0x2e4a73, winX + 4, y + 78, 22, 24, 0.35);
-      rect(background, 0x8a5a33, winX + 6, y + 96, 16, 4, 0.46);
-      rect(background, 0x10182b, winX + 14, y + 76, 2, 30);
+  };
+
+  const lantern = (x: number, y: number, hangerY: number): void => {
+    rect(0x2e2118, x, hangerY, 4, y - hangerY);
+    rect(0x5a3a22, x - 24, y - 18, 48, 70, 0.22);
+    rect(0x8a5a33, x - 20, y - 10, 40, 36, 0.21);
+    prop('wall_lantern', x, y);
+  };
+
+  if (type === 'boss') {
+    // 祠堂的背墙压住远墙窗光，檐、石柱与门槛构成同一进深。
+    rect(0x10182b, 0, 86, 960, 414, 0.78);
+    brick(108, 168, 744, 500);
+    rect(0x10182b, 108, 168, 744, 332, 0.48);
+    shape(0x17120c, [[82, 170], [146, 148], [814, 148], [880, 170], [880, 190], [82, 190]]);
+    roof(84, 174, 794);
+    for (const x of [86, 314, 616, 814]) {
+      rect(0x17120c, x, 186, 32, 314);
+      rect(0x2e2118, x + 4, 188, 4, 280);
+      rect(0x1b2a4a, x - 6, 472, 44, 28);
+      rect(0x2e4a73, x - 6, 472, 44, 2, 0.52);
+    }
+    rect(0x17120c, 366, 222, 228, 274);
+    rect(0x2e2118, 380, 236, 200, 254);
+    for (const x of [390, 484]) {
+      rect(0xb03a2e, x, 254, 86, 228, 0.57);
+      rect(0x17120c, x + 8, 266, 68, 98, 0.44);
+      rect(0x17120c, x + 8, 388, 68, 82, 0.44);
+      rect(0xb03a2e, x + 10, 266, 64, 2, 0.5);
+      rect(0x5a3a22, x + 10, 388, 64, 2);
+    }
+    rect(0x5a3a22, 362, 228, 236, 14);
+    rect(0x8a5a33, 362, 228, 236, 2, 0.62);
+    rect(0x17120c, 465, 407, 30, 8);
+    rect(0x8a5a33, 468, 408, 6, 4);
+    rect(0x8a5a33, 486, 408, 6, 4);
+    rect(0x10182b, 360, 482, 240, 18);
+    rect(0x2e4a73, 360, 484, 240, 2, 0.7);
+    rect(0x1b2a4a, 350, 494, 260, 6);
+    for (const x of [338, 622]) {
+      rect(0x2e2118, x, 196, 2, 70);
+      prop('decor_mourning_lantern', x, 282, 3, 2, 0.87);
+    }
+
+    // 香脚、炉沿与烟线对在同一格，暗墙一直延伸到檐下。
+    rect(0x17120c, 118, 454, 44, 8);
+    rect(0x8a5a33, 118, 454, 44, 2, 0.68);
+    rect(0x2e2118, 122, 462, 36, 10);
+    rect(0x2e2118, 122, 470, 6, 30);
+    rect(0x2e2118, 152, 470, 6, 30);
+    shape(0x5a3a22, [[126, 440], [154, 440], [150, 452], [130, 452]]);
+    rect(0x8a5a33, 126, 440, 28, 2);
+    rect(0x2e2118, 122, 442, 6, 4);
+    rect(0x2e2118, 152, 442, 6, 4);
+    rect(0x8a5a33, 140, 426, 2, 14);
+    rect(0xb03a2e, 140, 426, 2, 2);
+    const smoke = scene.add.image(140, 388, 'decor_smoke')
+      .setDepth(3).setDisplaySize(24, 76).setAlpha(0.48);
+    objects.push(smoke);
+    scene.tweens.add({ targets: smoke, alpha: 0.27, duration: 2100, yoyo: true, repeat: -1 });
+  } else if (type === 'entrance') {
+    // 远瓦脊藏在两段相接铺檐和不等高的砖山墙后。
+    shape(0x1b2a4a, [[344, 240], [402, 198], [492, 198], [580, 240]]);
+    rect(0x2e4a73, 402, 198, 90, 2, 0.64);
+    shape(0x1b2a4a, [[580, 268], [644, 222], [724, 222], [776, 268]], 0.73);
+    brick(64, 264, 322, 500);
+    brick(384, 244, 270, 500);
+    shape(0x1b2a4a, [[64, 264], [64, 228], [160, 188], [208, 188], [208, 264]]);
+    shape(0x1b2a4a, [[506, 244], [568, 190], [606, 190], [654, 244]]);
+    roof(64, 262, 322);
+    roof(380, 242, 278);
+    window(284, 292, 44, 62);
+    window(466, 276, 72, 40);
+    rect(0x17120c, 100, 310, 166, 190);
+    rect(0x2e4a73, 106, 328, 154, 172, 0.46);
+    rect(0x5a3a22, 100, 310, 166, 4);
+    for (let y = 334; y < 500; y += 8) {
+      rect(0x10182b, 106, y, 154, 2, 0.86);
+    }
+    rect(0x5a3a22, 106, 492, 154, 6, 0.54);
+    rect(0x5a3a22, 170, 474, 22, 8);
+    rect(0x8a5a33, 174, 474, 12, 2);
+    rect(0x17120c, 178, 478, 4, 4);
+
+    rect(0x1b2a4a, 266, 306, 26, 194);
+    rect(0x5a3a22, 266, 330, 26, 22, 0.56);
+    rect(0x2e2118, 255, 336, 48, 14);
+    rect(0x5a3a22, 255, 336, 48, 2);
+    objects.push(addPixelText(scene, 279, 343, '87-12', {
+      size: 12, color: PALETTE.oldPaper, origin: 0.5,
+    }).setDepth(3));
+    prop('sign_alley', 162, 291);
+
+    for (const x of [184, 370]) {
+      rect(0x17120c, x, 442, 12, 58);
+      rect(0x2e2118, x, 442, 4, 58);
+    }
+    rect(0x17120c, 408, 320, 228, 64, 0.72);
+    window(434, 324, 146, 36);
+    for (const x of [430, 606]) {
+      rect(0x2e2118, x - 8, 378, 24, 18);
+      shape(0x5a3a22, [[x - 2, 378], [x + 14, 378], [x + 4, 392], [x - 2, 392]], 0.63);
+    }
+
+    // 影壁端面和石墩之间露出转向右后的石板路。
+    brick(648, 324, 114, 488);
+    shape(0x1b2a4a, [[762, 324], [794, 344], [794, 464], [762, 488]]);
+    shape(0x10182b, [[762, 324], [794, 344], [794, 464], [762, 488]], 0.45);
+    roof(638, 318, 128);
+    shape(0x1b2a4a, [[658, 500], [764, 476], [816, 426], [852, 426], [828, 484], [880, 500]]);
+    shape(0x2e4a73, [[704, 498], [772, 479], [818, 440], [808, 455], [775, 484], [728, 498]], 0.78);
+    shape(0x10182b, [[766, 490], [816, 493], [826, 497], [784, 495]]);
+    shape(0x10182b, [[794, 466], [838, 465], [836, 468], [792, 470]]);
+    shape(0x10182b, [[809, 447], [850, 445], [849, 448], [805, 450]]);
+    rect(0x10182b, 858, 294, 40, 206);
+    rect(0x1b2a4a, 862, 304, 32, 184);
+    rect(0x2e4a73, 862, 310, 6, 158, 0.71);
+    rect(0x5a3a22, 862, 354, 30, 78, 0.44);
+    rect(0x2e4a73, 850, 474, 52, 12, 0.77);
+    rect(0x1b2a4a, 844, 486, 60, 14);
+    roof(852, 294, 50);
+    lantern(92, 344, 274);
+    lantern(868, 355, 294);
+    floor.fillStyle(0x8a5a33, 0.58).fillRect(70, 504, 56, 2).fillRect(836, 504, 48, 2);
+  } else {
+    // 远处只露两段低对比屋脊，近墙在檐底连续。
+    shape(0x1b2a4a, [[64, 222], [126, 174], [264, 174], [340, 222]], 0.52);
+    shape(0x1b2a4a, [[482, 222], [574, 192], [756, 192], [836, 222]], 0.58);
+    rect(0x2e4a73, 126, 174, 138, 2, 0.34);
+    rect(0x2e4a73, 574, 192, 182, 2, 0.4);
+    brick(64, 226, 832, 500);
+    roof(64, 222, 832);
+    for (const { x, y, w } of platforms) {
+      for (const end of [x - w / 2 + 14, x + w / 2 - 22]) {
+        rect(0x17120c, end - 4, y - 6, 20, 22, 0.54);
+        shape(0x2e2118, [[end, y + 8], [end + 12, y + 8], [end + 2, y + 18], [end, y + 18]]);
+      }
+    }
+    window(376, 262, 96, 42);
+    window(706, 266, 42, 56);
+
+    if (type === 'combat') {
+      // 晾衣搭在收起的摊棚后，摊脚以木箱和竹筐压住。
+      prop('decor_clothesline', 225, 320, 3, 2, 0.79);
+      rect(0x2e2118, 102, 318, 6, 178);
+      rect(0x2e2118, 252, 346, 6, 146);
+      shape(0x10182b, [[96, 338], [224, 338], [264, 360], [116, 358]]);
+      shape(0x4e7a5a, [[100, 342], [224, 342], [258, 358], [116, 354]], 0.64);
+      shape(0x1b2a4a, [[138, 344], [156, 344], [171, 355], [148, 355]]);
+      shape(0x1b2a4a, [[188, 344], [206, 344], [228, 357], [208, 357]]);
+      prop('decor_stall', 256, 352, 3, 1, 0.67);
+      prop('decor_crate', 244, 486, 4);
+      prop('decor_basket', 278, 487, 4, 0.85, 0.74);
+      prop('decor_basket', 274, 492, 4);
+      prop('decor_clutter', 336, 496, 4);
+      shape(0x4e7a5a, [[306, 494], [318, 492], [314, 498], [308, 498]], 0.76);
+      shape(0x4e739e, [[348, 494], [356, 494], [360, 498], [350, 498]], 0.66);
+      prop('decor_notice', 312, 374, 3, 1, 0.6);
+      lantern(830, 318, 232);
+    } else if (type === 'chest') {
+      // 烛台贴着箱右角，光只擦过近旁石面。
+      rect(0x10182b, 402, 364, 154, 136, 0.86);
+      rect(0x2e2118, 410, 378, 8, 122);
+      rect(0x5a3a22, 492, 454, 36, 44, 0.46);
+      prop('decor_candle', 519, 482, 4);
+      floor.fillStyle(0x8a5a33, 0.52).fillRect(494, 502, 42, 2);
+    } else if (type === 'shop') {
+      rect(0x17120c, 110, 318, 158, 132);
+      rect(0x2e2118, 116, 326, 146, 116);
+      for (let row = 0; row < 4; row += 1) {
+        for (let col = 0; col < 5; col += 1) {
+          const x = 122 + col * 27;
+          const y = 332 + row * 26;
+          rect(0x17120c, x, y, 24, 22);
+          rect(0x5a3a22, x + 2, y + 2, 20, 16, 0.6);
+          rect(0x8a5a33, x + 10, y + 9, 4, 2, 0.7);
+        }
+      }
+      rect(0x8a5a33, 174, 312, 60, 18, 0.27);
+      prop('sign_medicine', 189, 306);
+      prop('decor_candle', 222, 322, 3, 0.75);
+      shape(0x4e7a5a, [[230, 302], [240, 298], [238, 308], [242, 312], [232, 316]]);
+      rect(0x8a5a33, 233, 304, 6, 2);
+      for (const [x, y] of [[161, 416], [204, 420], [216, 414]]) {
+        shape(0x5a3a22, [[x - 4, y], [x + 4, y], [x + 4, y + 4],
+          [x + 8, y + 8], [x + 6, 436], [x - 6, 436], [x - 8, y + 8], [x - 4, y + 4]]);
+        rect(0x8a5a33, x - 4, y, 8, 2);
+      }
+    } else if (type === 'elite') {
+      // 黑坛、面具和符绳一起嵌在墙龛。
+      shape(0x10182b, [[106, 500], [106, 327], [142, 292], [268, 292], [306, 328], [306, 500]]);
+      shape(0x17120c, [[118, 500], [118, 332], [148, 304], [262, 304], [294, 334], [294, 500]]);
+      rect(0x2e4a73, 104, 332, 4, 134, 0.62);
+      rect(0x2e2118, 206, 304, 2, 34);
+      prop('decor_mask', 207, 369, 3, 2);
+      rect(0x5a3a22, 154, 410, 106, 2);
+      for (const [x, y] of [[169, 420], [205, 425], [241, 421]]) {
+        rect(0x8a5a33, x, 410, 2, y - 410);
+        prop('decor_talisman', x, y + 8, 3, 0.75, 0.74);
+      }
+      rect(0x10182b, 148, 458, 118, 42);
+      rect(0x2e2118, 142, 456, 130, 8);
+      rect(0x5a3a22, 146, 456, 122, 2, 0.68);
+      rect(0x2e2118, 164, 468, 86, 18, 0.7);
+      prop('decor_candle', 147, 486, 4);
+      prop('decor_candle', 267, 486, 4);
     }
   }
-
-  // 左侧卷闸和右侧凹入的门洞夹住中央暗墙。
-  for (const x of [64, 704]) {
-    rect(facade, 0x10182b, x, 314, 192, 186);
-    rect(facade, 0x1b2a4a, x + 8, 322, 174, 178);
-    rect(facade, 0x2e2118, x + 14, 338, 160, 162);
-    rect(facade, 0x1b2a4a, x + 20, 354, 148, 146);
-    rect(facade, 0x17120c, x + 10, 330, 170, 14);
-    rect(facade, 0x5a3a22, x + 10, 330, 170, 4, 0.75);
-  }
-  for (let y = 356; y < 498; y += 8) {
-    rect(facade, 0x10182b, 84, y, 148, 2, 0.58);
-    rect(facade, 0x2e4a73, 86, y + 2, 144, 2, 0.15);
-  }
-  rect(facade, 0x5a3a22, 148, 476, 20, 4);
-  rect(facade, 0x10182b, 746, 354, 106, 146);
-  rect(facade, 0x17120c, 758, 366, 84, 134);
-  rect(facade, 0x2e2118, 830, 366, 12, 134);
-  rect(facade, 0x2e2118, 760, 378, 66, 122, 0.5);
-  rect(facade, 0x5a3a22, 812, 430, 6, 2, 0.65);
-  rect(facade, 0x5a3a22, 754, 496, 92, 4, 0.6);
-
-  // 上台是封住的二层货窗，下台从左店面伸出，梁末端埋进立柱。
-  rect(facade, 0x10182b, 404, 300, 232, 200);
-  rect(facade, 0x1b2a4a, 418, 306, 204, 194, 0.5);
-  rect(facade, 0x2e2118, 418, 304, 204, 10);
-  for (const x of [424, 558]) {
-    rect(facade, 0x17120c, x, 322, 56, 46);
-    rect(facade, 0x1b2a4a, x + 4, 326, 48, 40);
-    rect(facade, 0x10182b, x + 26, 326, 4, 40);
-    rect(facade, 0x5a3a22, x + 4, 360, 48, 4, 0.55);
-  }
-  for (const [x, y, foot] of [[184, 442, 500], [370, 442, 500], [428, 374, 448], [600, 374, 448]]) {
-    rect(facade, 0x17120c, x, y, 12, foot - y);
-    rect(facade, 0x2e2118, x, y, 4, foot - y);
-    rect(facade, 0x2e2118, x - 4, y, 20, 10);
-    rect(facade, 0x5a3a22, x - 4, y, 20, 2, 0.65);
-  }
-
-  // 灯下的赭色只落在墙砖、门楣和石沿上。
-  for (const [wallX, jambX, groundX] of [[48, 64, 70], [896, 870, 782]]) {
-    rect(facade, 0x5a3a22, wallX, 158, 16, 26, 0.55);
-    rect(facade, 0x8a5a33, wallX, 172, 16, 4, 0.45);
-    rect(facade, 0x8a5a33, jambX, 340, 26, 4, 0.45);
-    rect(facade, 0x5a3a22, jambX, 372, 16, 46, 0.38);
-    rect(facade, 0x5a3a22, wallX, 390, 16, 44, 0.62);
-    rect(facade, 0x8a5a33, wallX, 404, 16, 6, 0.4);
-    rect(facade, 0x5a3a22, jambX, 388, 22, 16, 0.35);
-    rect(pavement, 0x5a3a22, groundX, 504, 108, 8, 0.8);
-    rect(pavement, 0x8a5a33, groundX + 16, 504, 70, 2, 0.7);
-    rect(pavement, 0x5a3a22, groundX + 28, 512, 50, 4, 0.6);
-  }
-
-  return [background, facade, pavement];
+  return objects;
 }
