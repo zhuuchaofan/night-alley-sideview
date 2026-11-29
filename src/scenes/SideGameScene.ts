@@ -60,7 +60,7 @@ import {
   sideEnemyStatsForKind,
 } from '../game/balance.ts';
 import { addPixelText } from '../game/pixelFont.ts';
-import { buildNightAlleyBackdrop, computePlatformTileLayout, ensureGameTextures, PALETTE } from '../game/pixelart.ts';
+import { buildNightAlleyBackdrop, computePlatformTileLayout, drawEntranceAlley, ensureGameTextures, PALETTE } from '../game/pixelart.ts';
 import {
   applySideKnockbackImpulse,
   canMergeSideDamageNumber,
@@ -702,27 +702,19 @@ export class SideGameScene extends Phaser.Scene {
     this.platforms = this.physics.add.staticGroup();
   }
 
-  /** 前景遮挡 (depth 11): 顶檐一条 + 悬索两条 (y=150 横贯、y=300 两侧各一截),
-   * 一次性加, 不进门区与蓄力条区。 */
+  /** 前景顶檐与两侧短悬索。悬索留在墙带内。 */
   private createForeground(): void {
     this.add
       .tileSprite(0, 60, ARENA_WIDTH, 32, 'decor_eaves')
       .setOrigin(0, 0)
       .setDepth(11);
-    this.add
-      .tileSprite(0, 150, ARENA_WIDTH, 16, 'decor_rope')
-      .setOrigin(0, 0)
-      .setDepth(11);
-    // y=300 悬索只在两侧露一截 (x 0–64 / 896–960): 平台到不了墙带、地面怪顶约 y 400,
-    // 两侧段遮不到任何敌人。
-    this.add
-      .tileSprite(0, 300, 64, 16, 'decor_rope')
-      .setOrigin(0, 0)
-      .setDepth(11);
-    this.add
-      .tileSprite(ARENA_WIDTH - 64, 300, 64, 16, 'decor_rope')
-      .setOrigin(0, 0)
-      .setDepth(11);
+    for (const x of [0, ARENA_WIDTH - 64]) {
+      this.add
+        .tileSprite(x, 300, 64, 16, 'decor_rope')
+        .setOrigin(0, 0)
+        .setAlpha(0.55)
+        .setDepth(11);
+    }
   }
 
   private addPlatform(x: number, y: number, w: number, h: number): void {
@@ -737,17 +729,10 @@ export class SideGameScene extends Phaser.Scene {
     const leftX = x - w / 2;
     const topY = y - h / 2;
     for (const seg of computePlatformTileLayout(w)) {
-      if (seg.key === 'tile_platform_mid') {
-        this.add
-          .tileSprite(leftX + seg.offsetX, topY, seg.width, h, seg.key)
-          .setOrigin(0, 0)
-          .setDepth(4);
-      } else {
-        this.add
-          .image(leftX + seg.offsetX, topY, seg.key)
-          .setOrigin(0, 0)
-          .setDepth(4);
-      }
+      const tile = seg.key === 'tile_platform_mid'
+        ? this.add.tileSprite(leftX + seg.offsetX, topY, seg.width, h, seg.key)
+        : this.add.image(leftX + seg.offsetX, topY, seg.key);
+      this.roomDecor.push(tile.setOrigin(0, 0).setDepth(4));
     }
   }
 
@@ -786,32 +771,35 @@ export class SideGameScene extends Phaser.Scene {
     this.add.rectangle(ARENA_WIDTH / 2, HUD_HEIGHT / 2, ARENA_WIDTH, HUD_HEIGHT, 0x10182b, 0.92).setDepth(20);
     this.add.rectangle(ARENA_WIDTH / 2, HUD_HEIGHT, ARENA_WIDTH, 2, 0xc9973f).setDepth(20);
 
+    for (const x of [166, 284, 426, 620, 796]) {
+      this.add.rectangle(x, 22, 2, 24, 0x2e4a73).setDepth(21);
+    }
     this.hpText = addPixelText(this, 16, 22, '', { size: 24, color: PALETTE.paperWhite, origin: [0, 0.5] }).setDepth(21);
-    this.enemiesText = addPixelText(this, 160, 22, '', { size: 24, color: PALETTE.vermilion, origin: [0, 0.5] }).setDepth(21);
-    this.roomText = addPixelText(this, 248, 22, '', { size: 24, color: PALETTE.candleLight, origin: [0, 0.5] }).setDepth(21);
-    this.coinsText = addPixelText(this, 360, 22, '', { size: 24, color: PALETTE.lanternYellow, origin: [0, 0.5] }).setDepth(21);
-    this.pickupsHudText = addPixelText(this, 456, 22, '', { size: 12, color: PALETTE.oldPaper, origin: [0, 0.5] }).setDepth(21);
-    this.rollHudText = addPixelText(this, 550, 22, '', { size: 24, color: PALETTE.silverBlue, origin: [0, 0.5] }).setDepth(21);
-    this.dashHudText = addPixelText(this, 675, 22, '', { size: 24, color: PALETTE.oldPaper, origin: [0, 0.5] }).setDepth(21);
-    this.formHudText = addPixelText(this, 800, 14, '', { size: 12, color: PALETTE.paperWhite, origin: [0, 0.5] }).setDepth(21);
-    this.curseHudText = addPixelText(this, 800, 30, '', { size: 12, color: PALETTE.vermilion, origin: [0, 0.5] })
+    this.enemiesText = addPixelText(this, 186, 22, '', { size: 24, color: PALETTE.oldPaper, origin: [0, 0.5] }).setDepth(21);
+    this.roomText = addPixelText(this, 304, 22, '', { size: 24, color: PALETTE.candleLight, origin: [0, 0.5] }).setDepth(21);
+    this.coinsText = addPixelText(this, 446, 22, '', { size: 12, color: PALETTE.lanternYellow, origin: [0, 0.5] }).setDepth(21);
+    this.pickupsHudText = addPixelText(this, 534, 22, '', { size: 12, color: PALETTE.oldPaper, origin: [0, 0.5] }).setDepth(21);
+    this.rollHudText = addPixelText(this, 638, 22, '', { size: 12, color: PALETTE.silverBlue, origin: [0, 0.5] }).setDepth(21);
+    this.dashHudText = addPixelText(this, 718, 22, '', { size: 12, color: PALETTE.oldPaper, origin: [0, 0.5] }).setDepth(21);
+    this.formHudText = addPixelText(this, 814, 14, '', { size: 12, color: PALETTE.paperWhite, origin: [0, 0.5] }).setDepth(21);
+    this.curseHudText = addPixelText(this, 814, 30, '', { size: 12, color: PALETTE.vermilion, origin: [0, 0.5] })
       .setDepth(21)
       .setVisible(false);
 
     this.bossBarBg = this.add
-      .rectangle(ARENA_WIDTH / 2, HUD_HEIGHT + 22, 320, 12, 0x17120c, 0.9)
+      .rectangle(ARENA_WIDTH / 2, HUD_HEIGHT + 18, 468, 24, 0x10182b)
       .setStrokeStyle(2, 0xc9973f)
       .setDepth(21)
       .setVisible(false);
     this.bossBarFill = this.add
-      .rectangle(ARENA_WIDTH / 2 - 156, HUD_HEIGHT + 22, 312, 8, 0xb03a2e)
+      .rectangle(ARENA_WIDTH / 2 - 88, HUD_HEIGHT + 18, 312, 8, 0xb03a2e)
       .setOrigin(0, 0.5)
       .setDepth(22)
       .setVisible(false);
-    this.bossBarLabel = addPixelText(this, ARENA_WIDTH / 2, HUD_HEIGHT + 38, '大心魔', {
+    this.bossBarLabel = addPixelText(this, ARENA_WIDTH / 2 - 218, HUD_HEIGHT + 18, '大心魔', {
       size: 12,
       color: PALETTE.paperWhite,
-      origin: 0.5,
+      origin: [0, 0.5],
     })
       .setDepth(22)
       .setVisible(false);
@@ -1398,9 +1386,13 @@ export class SideGameScene extends Phaser.Scene {
       this.roomDecor.push(this.add.image(x, y, key).setDepth(depth));
     };
     if (type === 'entrance') {
-      decor('decor_pier', 40, 484, 4);
-      decor('decor_shadow_wall', 928, 476, 3);
-      decor('sign_alley', 480, 100, 3);
+      this.roomDecor.push(...drawEntranceAlley(this));
+      this.roomDecor.push(this.add.rectangle(110, 368, 64, 20, 0x2e2118)
+        .setStrokeStyle(2, 0x5a3a22).setDepth(3));
+      this.roomDecor.push(addPixelText(this, 110, 368, '87-12', {
+        size: 12, color: PALETTE.oldPaper, origin: 0.5,
+      }).setDepth(3));
+      decor('sign_alley', 172, 108, 3);
     } else if (type === 'combat') {
       decor('decor_crate', 40, 488, 4);
       decor('decor_basket', 920, 492, 4);
@@ -1410,8 +1402,8 @@ export class SideGameScene extends Phaser.Scene {
     } else if (type === 'chest') {
       decor('decor_candle', 560, 484, 4);
     } else if (type === 'shop') {
-      decor('sign_medicine', 200, 396, 3);
-      decor('decor_candle', 300, 484, 4);
+      decor('sign_medicine', 184, 378, 3);
+      decor('decor_candle', 110, 484, 4);
       // 药柜抽屉墙: 右侧墙面带 (x 896–960) 的小抽屉格阵, 背景装饰非精灵。
       for (let row = 0; row < 4; row += 1) {
         for (let col = 0; col < 3; col += 1) {
@@ -1424,16 +1416,14 @@ export class SideGameScene extends Phaser.Scene {
       }
     } else if (type === 'elite') {
       decor('decor_altar', 40, 488, 4);
-      decor('decor_candle', 150, 484, 4);
-      decor('decor_candle', 880, 484, 4);
-      decor('decor_talisman', 400, 210, 3);
-      decor('decor_talisman', 480, 200, 3);
-      decor('decor_talisman', 560, 210, 3);
-      decor('decor_mask', 920, 250, 3);
+      decor('decor_candle', 73, 488, 4);
+      decor('decor_talisman', 41, 304, 3);
+      decor('decor_mask', 40, 440, 3);
     } else if (type === 'boss') {
-      decor('decor_gate', 480, 280, 3);
-      decor('decor_mourning_lantern', 80, 300, 3);
-      decor('decor_mourning_lantern', 880, 300, 3);
+      this.roomDecor.push(this.add.rectangle(480, 464, 60, 72, 0x2e2118)
+        .setStrokeStyle(4, 0x5a3a22).setDepth(2));
+      this.roomDecor.push(this.add.image(480, 500, 'decor_gate')
+        .setOrigin(0.5, 1).setDepth(3));
       // 供桌放中央走道之外 (左墙根一带), 不挡 Boss 房中央。
       decor('decor_offering_table', 200, 488, 4);
       const smoke = this.add.image(200, 448, 'decor_smoke').setDepth(3);
@@ -1451,8 +1441,8 @@ export class SideGameScene extends Phaser.Scene {
 
   /** 商店房只摆柜台, 不卖货 (购买是切片 (c))。柜台无碰撞体, 不挡移动。 */
   private buildShopCounter(): void {
-    const counter = this.add.image(200, 468, 'tile_counter').setDepth(4);
-    const label = addPixelText(this, 200, 412, '柜台', {
+    const counter = this.add.image(184, 468, 'tile_counter').setDepth(4);
+    const label = addPixelText(this, 184, 412, '柜台', {
       size: 12,
       color: PALETTE.candleLight,
       origin: 0.5,

@@ -74,12 +74,6 @@ export class TitleScene extends Phaser.Scene {
       origin: 0.5,
     }).setDepth(11);
 
-    addPixelText(this, ARENA_WIDTH / 2, 492, '点击或回车开始', {
-      size: 24,
-      color: PALETTE.oldPaper,
-      origin: 0.5,
-    }).setDepth(11);
-
     let started = false;
     const startGame = (): void => {
       if (started) {

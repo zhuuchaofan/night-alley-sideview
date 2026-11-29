@@ -384,7 +384,9 @@ export function ensureGameTextures(scene: Phaser.Scene): void {
   );
 
   pixelRowsToSilhouetteTexture(scene, 'player_hit', GAME_PIXEL_ART.player_idle, PALETTE.vermilion);
-  pixelRowsToSilhouetteTexture(scene, 'enemy_paper_hit', GAME_PIXEL_ART.enemy_paper, PALETTE.paperWhite);
+  pixelRowsToTexture(scene, 'enemy_paper_hit', GAME_PIXEL_ART.enemy_paper, remapPalette({
+    15: PALETTE.candleLight,
+  }));
   pixelRowsToSilhouetteTexture(scene, 'enemy_lantern_hit', GAME_PIXEL_ART.enemy_lantern, PALETTE.paperWhite);
   pixelRowsToSilhouetteTexture(scene, 'enemy_swift_hit', GAME_PIXEL_ART.enemy_swift, PALETTE.paperWhite);
   pixelRowsToSilhouetteTexture(scene, 'enemy_shooter_hit', GAME_PIXEL_ART.enemy_shooter, PALETTE.paperWhite);
@@ -441,10 +443,10 @@ export function buildNightAlleyBackdrop(scene: Phaser.Scene, topY: number): void
     .setFlipX(true)
     .setDepth(2);
 
-  // Hanging wall lanterns + hard-edged dithered warm light pools
+  // Wall lanterns with a short, dim arc below the body.
   const lanternYs = topY > 0 ? [185, 415] : [165, 395];
   for (const ly of lanternYs) {
-    scene.add.image(62, ly + 8, 'lantern_glow').setDisplaySize(96, 96).setDepth(2);
+    scene.add.image(47, ly + 2, 'lantern_glow').setAlpha(0.45).setDepth(2);
     const leftLantern = scene.add.image(40, ly, 'wall_lantern').setDepth(3);
     scene.tweens.add({
       targets: leftLantern,
@@ -455,7 +457,7 @@ export function buildNightAlleyBackdrop(scene: Phaser.Scene, topY: number): void
       ease: 'Sine.inOut',
     });
 
-    scene.add.image(ARENA_WIDTH - 62, ly + 8, 'lantern_glow').setDisplaySize(96, 96).setDepth(2);
+    scene.add.image(ARENA_WIDTH - 47, ly + 2, 'lantern_glow').setFlipX(true).setAlpha(0.45).setDepth(2);
     const rightLantern = scene.add
       .image(ARENA_WIDTH - 40, ly, 'wall_lantern')
       .setFlipX(true)
@@ -491,4 +493,100 @@ export function buildNightAlleyBackdrop(scene: Phaser.Scene, topY: number): void
     .setFlipY(true)
     .setDisplaySize(128, 128)
     .setDepth(3);
+}
+
+/** 入口巷的立面、梁柱和受光。每笔对齐 2px 网格，均为纯视觉层。 */
+export function drawEntranceAlley(scene: Phaser.Scene): Phaser.GameObjects.Graphics[] {
+  const background = scene.add.graphics().setDepth(1.5);
+  const facade = scene.add.graphics().setDepth(2.5);
+  const pavement = scene.add.graphics().setDepth(5);
+  const rect = (target: Phaser.GameObjects.Graphics, color: number, x: number, y: number,
+    w: number, h: number, alpha = 1): void => {
+    target.fillStyle(color, alpha).fillRect(x, y, w, h);
+  };
+
+  // 中腰的错落屋面。檐口下只留暗窗和墙缝，地面交战带收掉纹理。
+  const roofs = [
+    { x: 64, ridge: 214, w: 252, y: 212 },
+    { x: 274, ridge: 394, w: 262, y: 160 },
+    { x: 496, ridge: 648, w: 272, y: 194 },
+    { x: 726, ridge: 834, w: 170, y: 228 },
+  ];
+  for (const { x, ridge, w, y } of roofs) {
+    rect(background, 0x1b2a4a, x + 14, y + 42, w - 28, 500 - y - 42, 0.43);
+    rect(background, 0x1b2a4a, ridge - 10, y - 14, 20, 22);
+    rect(background, 0x1b2a4a, ridge - 14, y - 16, 28, 4);
+    for (let step = 0; step < 12; step += 1) {
+      const left = x + (11 - step) * 8;
+      const right = x + w - (11 - step) * 6;
+      rect(background, 0x1b2a4a, left, y + step * 4, right - left, 4);
+      rect(background, 0x2e4a73, left, y + step * 4, 10, 2, 0.35);
+      rect(background, 0x2e4a73, right - 8, y + step * 4, 8, 2, 0.25);
+    }
+    rect(background, 0x10182b, x - 4, y + 48, w + 8, 8);
+    rect(background, 0x2e4a73, x, y + 44, w, 2, 0.4);
+    for (let tile = x + 4; tile < x + w - 8; tile += 12) {
+      rect(background, 0x2e4a73, tile, y + 46, 4, 4, 0.25);
+    }
+    for (const winX of [x + 68, x + 126]) {
+      rect(background, 0x10182b, winX, y + 74, 30, 34);
+      rect(background, 0x2e4a73, winX + 4, y + 78, 22, 24, 0.35);
+      rect(background, 0x8a5a33, winX + 6, y + 96, 16, 4, 0.46);
+      rect(background, 0x10182b, winX + 14, y + 76, 2, 30);
+    }
+  }
+
+  // 左侧卷闸和右侧凹入的门洞夹住中央暗墙。
+  for (const x of [64, 704]) {
+    rect(facade, 0x10182b, x, 314, 192, 186);
+    rect(facade, 0x1b2a4a, x + 8, 322, 174, 178);
+    rect(facade, 0x2e2118, x + 14, 338, 160, 162);
+    rect(facade, 0x1b2a4a, x + 20, 354, 148, 146);
+    rect(facade, 0x17120c, x + 10, 330, 170, 14);
+    rect(facade, 0x5a3a22, x + 10, 330, 170, 4, 0.75);
+  }
+  for (let y = 356; y < 498; y += 8) {
+    rect(facade, 0x10182b, 84, y, 148, 2, 0.58);
+    rect(facade, 0x2e4a73, 86, y + 2, 144, 2, 0.15);
+  }
+  rect(facade, 0x5a3a22, 148, 476, 20, 4);
+  rect(facade, 0x10182b, 746, 354, 106, 146);
+  rect(facade, 0x17120c, 758, 366, 84, 134);
+  rect(facade, 0x2e2118, 830, 366, 12, 134);
+  rect(facade, 0x2e2118, 760, 378, 66, 122, 0.5);
+  rect(facade, 0x5a3a22, 812, 430, 6, 2, 0.65);
+  rect(facade, 0x5a3a22, 754, 496, 92, 4, 0.6);
+
+  // 上台是封住的二层货窗，下台从左店面伸出，梁末端埋进立柱。
+  rect(facade, 0x10182b, 404, 300, 232, 200);
+  rect(facade, 0x1b2a4a, 418, 306, 204, 194, 0.5);
+  rect(facade, 0x2e2118, 418, 304, 204, 10);
+  for (const x of [424, 558]) {
+    rect(facade, 0x17120c, x, 322, 56, 46);
+    rect(facade, 0x1b2a4a, x + 4, 326, 48, 40);
+    rect(facade, 0x10182b, x + 26, 326, 4, 40);
+    rect(facade, 0x5a3a22, x + 4, 360, 48, 4, 0.55);
+  }
+  for (const [x, y, foot] of [[184, 442, 500], [370, 442, 500], [428, 374, 448], [600, 374, 448]]) {
+    rect(facade, 0x17120c, x, y, 12, foot - y);
+    rect(facade, 0x2e2118, x, y, 4, foot - y);
+    rect(facade, 0x2e2118, x - 4, y, 20, 10);
+    rect(facade, 0x5a3a22, x - 4, y, 20, 2, 0.65);
+  }
+
+  // 灯下的赭色只落在墙砖、门楣和石沿上。
+  for (const [wallX, jambX, groundX] of [[48, 64, 70], [896, 870, 782]]) {
+    rect(facade, 0x5a3a22, wallX, 158, 16, 26, 0.55);
+    rect(facade, 0x8a5a33, wallX, 172, 16, 4, 0.45);
+    rect(facade, 0x8a5a33, jambX, 340, 26, 4, 0.45);
+    rect(facade, 0x5a3a22, jambX, 372, 16, 46, 0.38);
+    rect(facade, 0x5a3a22, wallX, 390, 16, 44, 0.62);
+    rect(facade, 0x8a5a33, wallX, 404, 16, 6, 0.4);
+    rect(facade, 0x5a3a22, jambX, 388, 22, 16, 0.35);
+    rect(pavement, 0x5a3a22, groundX, 504, 108, 8, 0.8);
+    rect(pavement, 0x8a5a33, groundX + 16, 504, 70, 2, 0.7);
+    rect(pavement, 0x5a3a22, groundX + 28, 512, 50, 4, 0.6);
+  }
+
+  return [background, facade, pavement];
 }
