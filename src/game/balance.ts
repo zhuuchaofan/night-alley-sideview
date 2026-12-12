@@ -540,3 +540,56 @@ export const SHOP_COUNTER_INTERACT_RADIUS = 84;
 export const ELITE_LAMP_OIL_DROP = 1;
 export const BOSS_LAMP_OIL_DROP = 2;
 export const BOSS_DEMON_CORE_DROP = 1;
+
+// ---------------------------------------------------------------------------
+// Roguelite Slice 1: 三段连招 + 空中攻击/下劈 + 强化 + 词缀 + 机关 + 最佳纪录
+// ---------------------------------------------------------------------------
+
+/** 地面三段连招接续窗口 ms */
+export const SIDE_COMBO_WINDOW_MS = 650;
+/** 连招各段伤害倍率（相对基础轻击伤害 6） */
+export const SIDE_COMBO_DAMAGE_MULTS = [1, 1.17, 1.67] as const; // 6 -> 7 -> 10
+/** 连招各段命中停顿 ms */
+export const SIDE_COMBO_HITSTOP_MS = [40, 42, 65] as const;
+/** 连招第三段物理微击退 px/s (瞬时速度或位移) */
+export const SIDE_COMBO3_KNOCKBACK = 140;
+
+/** 空中挥砍数值 */
+export const SIDE_AIR_SLASH_WIDTH = 74;
+export const SIDE_AIR_SLASH_HEIGHT = 60;
+export const SIDE_AIR_SLASH_DAMAGE = 6;
+/** 空中下劈（S+J / Down+J）数值 */
+export const SIDE_AIR_PLUNGE_SPEED = 720;
+export const SIDE_AIR_PLUNGE_WIDTH = 124;
+export const SIDE_AIR_PLUNGE_HEIGHT = 48;
+export const SIDE_AIR_PLUNGE_DAMAGE = 9;
+export const SIDE_AIR_PLUNGE_HITSTOP_MS = 65;
+
+/** 机关数值 */
+export const TRAP_BARREL_HP = 1;
+export const TRAP_BARREL_DAMAGE = 18;
+export const TRAP_BARREL_RADIUS = 110;
+export const TRAP_LANTERN_DAMAGE = 16;
+export const TRAP_LANTERN_FALL_SPEED = 560;
+export const TRAP_LANTERN_WIDTH = 64;
+export const TRAP_SPIKE_DAMAGE = 2;
+export const TRAP_SPIKE_CYCLE_MS = 2800;
+export const TRAP_SPIKE_ACTIVE_MS = 900;
+export const TRAP_SPIKE_WARN_MS = 600;
+
+/** 敌人词缀数值 */
+export const AFFIX_SWIFT_SPEED_MULT = 1.45;
+export const AFFIX_ARMORED_HP_MULT = 1.8;
+export const AFFIX_ARMORED_SPEED_MULT = 0.75;
+export const AFFIX_EXPLOSIVE_DAMAGE = 4;
+export const AFFIX_EXPLOSIVE_ENEMY_DAMAGE = 12;
+export const AFFIX_EXPLOSIVE_RADIUS = 88;
+export const AFFIX_VAMPIRIC_HEAL = 2;
+
+/** 剑气外放进化波数值 */
+export const EVO_SWORD_WAVE_SPEED = 440;
+export const EVO_SWORD_WAVE_RANGE = 340;
+export const EVO_SWORD_WAVE_DAMAGE = 7;
+
+/** 最佳纪录存储键 */
+export const BEST_RECORD_KEY = 'night-alley.sideview.best-record';

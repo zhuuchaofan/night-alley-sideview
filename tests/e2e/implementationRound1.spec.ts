@@ -26,6 +26,9 @@ for (const [choice, curse, coins] of [
     await startGame(page, seed);
     expect((await getState(page)).roomBanner).toContain('轻击试探');
     await clearCurrentRoom(page);
+    if ((await getState(page)).boonMenuOpen) {
+      await pressKey(page, 'Digit1');
+    }
     await collect(page, 'coin');
     expect((await getState(page)).coins).toBe(4);
     await advanceRoom(page);
@@ -37,6 +40,9 @@ for (const [choice, curse, coins] of [
     expect(state.curseMenuOpen).toBe(true);
     expect(state.doors).toHaveLength(2);
     await pressKey(page, `Digit${curse}`);
+    if ((await getState(page)).boonMenuOpen) {
+      await pressKey(page, 'Digit1');
+    }
     await collect(page, 'coin');
     state = await getState(page);
     expect(state.coins).toBe(10);
@@ -46,6 +52,9 @@ for (const [choice, curse, coins] of [
     await waitForRoomIndex(page, 2);
     expect((await getState(page)).hudRoomText).toBe(choice === 1 ? '金箱 3/6' : '后巷 3/6');
     await clearCurrentRoom(page);
+    if ((await getState(page)).boonMenuOpen) {
+      await pressKey(page, 'Digit1');
+    }
     await collect(page, 'coin');
     if ((await getState(page)).roomIndex === 2) await advanceRoom(page);
     state = await getState(page);
@@ -77,6 +86,9 @@ async function eliteOil(page: Page): Promise<void> {
     game?.placeTestEnemy?.('elite', 400, 500, true);
   });
   await clearCurrentRoom(page);
+  if ((await getState(page)).boonMenuOpen) {
+    await pressKey(page, 'Digit1');
+  }
   await collect(page, 'oil');
   expect((await getState(page)).lampOil).toBe(1);
 }

@@ -1,6 +1,15 @@
 import { ARENA_WIDTH, type EnemyKind, SIDE_WALL_WIDTH } from './balance.ts';
+import type { BoonPath } from './boons.ts';
 
 export type RoomType = 'entrance' | 'combat' | 'shop' | 'elite' | 'chest' | 'boss';
+
+export type TrapKind = 'barrel' | 'lantern' | 'spikes';
+
+export interface TrapDef {
+  kind: TrapKind;
+  x: number;
+  y: number;
+}
 
 /** 平台: x/y 为中心点 (Phaser add.rectangle 的定位方式)。顶面 y = y - h / 2。 */
 export interface PlatformDef {
@@ -23,6 +32,8 @@ export interface RoomTemplate {
   type: RoomType;
   /** 地点名，用于 HUD 与结算。 */
   label: string;
+  /** 路线门奖励倾向预览。 */
+  rewardHint?: BoonPath | 'treasure' | 'shop' | 'boss';
   width: number;
   entry: [number, number];
   ground: [left: number, right: number, top: number][];
@@ -32,6 +43,8 @@ export interface RoomTemplate {
   spawns: SpawnDef[];
   /** 地图固定铜钱的拾取锚点。 */
   coins?: { x: number; y: number; n: number }[];
+  /** 房间可互动机关。 */
+  traps?: TrapDef[];
 }
 
 export type StageSlot =
@@ -202,6 +215,8 @@ function street(
   platforms: PlatformDef[], spawns: SpawnDef[],
   exits: [target: string, label: string, surfaceY?: number][],
   coins?: RoomTemplate['coins'],
+  rewardHint?: RoomTemplate['rewardHint'],
+  traps?: TrapDef[],
 ): RoomTemplate {
   const ground: RoomTemplate['ground'] = [];
   let x = SIDE_WALL_WIDTH;
@@ -212,7 +227,7 @@ function street(
   }
   ground.push([x, width - SIDE_WALL_WIDTH, 500]);
   return {
-    id, type, label, width, entry: [100, 500], segments, ground, platforms, spawns, coins,
+    id, type, label, rewardHint, width, entry: [100, 500], segments, ground, platforms, spawns, coins, traps,
     doors: exits.map(([target, label, surfaceY = 500]) => ({ x: width - 128, surfaceY, target, label })),
   };
 }
@@ -221,25 +236,34 @@ export const ROOM_TEMPLATES: RoomTemplate[] = [
   street('entrance-1', 'entrance', '巷口', 1920, [384, 960, 1344],
     [[160, 256, 484], [1344, 1472, 516]],
     [platform(384, 480, 468), { x: 544, y: 468, w: 128, h: 64, solid: true }, platform(608, 768, 404), platform(816, 960, 436)],
-    [spawn('paper', 224, 484), spawn('lantern', 560, 436)], [['combat-1', '继续前进']]),
+    [spawn('paper', 224, 484), spawn('lantern', 560, 436)], [['combat-1', '继续前进']],
+    undefined, 'sword'),
   street('combat-1', 'combat', '杂货巷', 2400, [448, 1504, 1760], [[352, 416, 516]],
     [platform(704, 864, 436), platform(896, 1088, 372), platform(1120, 1472, 436), platform(1920, 2320, 436)],
     [spawn('paper', 256), spawn('swift', 672), spawn('shooter', 1312)],
-    [['back-alley', '后巷', 436], ['chest-1', '金箱']]),
+    [['back-alley', '后巷', 436], ['chest-1', '金箱']],
+    undefined, 'talisman',
+    [{ kind: 'barrel', x: 640, y: 484 }, { kind: 'barrel', x: 696, y: 484 }, { kind: 'lantern', x: 1280, y: 340 }, { kind: 'spikes', x: 1600, y: 496 }]),
   street('back-alley', 'combat', '后巷', 2400, [448, 1536, 1856], [[160, 224, 484], [224, 352, 516]],
     [platform(640, 800, 436), platform(832, 1024, 372), platform(1088, 1280, 436)],
     [spawn('lantern', 300, 516), spawn('paper', 912, 372), spawn('shooter', 1216, 436)],
-    [['shop-1', '继续前进']], [{ x: 1680, y: 470, n: 4 }]),
+    [['shop-1', '继续前进']], [{ x: 1680, y: 470, n: 4 }], 'agility',
+    [{ kind: 'barrel', x: 580, y: 484 }, { kind: 'lantern', x: 912, y: 290 }, { kind: 'spikes', x: 1420, y: 496 }]),
   street('chest-1', 'chest', '金箱', 1920, [384, 960, 1344], [[224, 1216, 516]],
     [platform(448, 576, 436), platform(608, 800, 372)], [], [['shop-1', '继续前进']],
-    [{ x: 720, y: 354, n: 6 }, { x: 1424, y: 470, n: 3 }]),
+    [{ x: 720, y: 354, n: 6 }, { x: 1424, y: 470, n: 3 }], 'treasure'),
   street('shop-1', 'shop', '药铺', 1440, [288, 736, 1120], [[160, 224, 484], [1120, 1184, 516]],
-    [platform(384, 512, 436), platform(544, 704, 404)], [], [['elite-1', '继续前进']]),
+    [platform(384, 512, 436), platform(544, 704, 404)], [], [['elite-1', '继续前进']],
+    undefined, 'shop'),
   street('elite-1', 'elite', '魔面坛', 1920, [448, 800, 960], [[160, 224, 484], [1600, 1664, 484]],
     [platform(480, 640, 436), platform(1088, 1216, 436), platform(1376, 1504, 436)],
-    [spawn('lantern', 320), spawn('elite', 1296)], [['boss-1', '继续前进']]),
+    [spawn('lantern', 320), spawn('elite', 1296)], [['boss-1', '继续前进']],
+    undefined, 'survival',
+    [{ kind: 'barrel', x: 1140, y: 420 }, { kind: 'lantern', x: 1300, y: 340 }]),
   street('boss-1', 'boss', '祠堂', 1920, [384, 832, 960], [[160, 224, 484]],
-    [platform(1088, 1216, 436), platform(1472, 1600, 436)], [spawn('boss', 1496)], []),
+    [platform(1088, 1216, 436), platform(1472, 1600, 436)], [spawn('boss', 1496)], [],
+    undefined, 'boss',
+    [{ kind: 'barrel', x: 1220, y: 484 }, { kind: 'lantern', x: 1480, y: 340 }]),
 ];
 
 export function validateTemplate(template: RoomTemplate): RoomTemplate {

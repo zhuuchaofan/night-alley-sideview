@@ -27,6 +27,10 @@ export interface Outcome {
   coins: number;
   oil: number;
   core: number;
+  elapsedSeconds?: number;
+  roomIndex?: number;
+  boons?: { name: string; level: number }[];
+  evolutions?: string[];
 }
 
 export interface Settlement extends Outcome {

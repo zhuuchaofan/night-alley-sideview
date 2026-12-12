@@ -92,7 +92,8 @@ export async function waitForDoorsRegistered(page: Page): Promise<void> {
       return (
         s !== undefined &&
         s.pendingInsertionSize === 0 &&
-        s.inputListSize === s.doors.length
+        s.inputListSize >= s.doors.length &&
+        s.doorInput.every((d) => d.hasInput && d.enabled)
       );
     },
     undefined,
@@ -217,7 +218,18 @@ export async function advanceRoom(page: Page, choice = 0): Promise<void> {
     await page.waitForFunction(
       () => {
         const s = window.__SIDEVIEW_DEBUG__?.getState();
-        return s !== undefined && !s.curseMenuOpen && s.doors.length > 0;
+        return s !== undefined && !s.curseMenuOpen;
+      },
+      undefined,
+      { timeout: 5000 },
+    );
+  }
+  if ((await getState(page)).boonMenuOpen) {
+    await pressKey(page, 'Digit1');
+    await page.waitForFunction(
+      () => {
+        const s = window.__SIDEVIEW_DEBUG__?.getState();
+        return s !== undefined && !s.boonMenuOpen && s.doors.length > 0;
       },
       undefined,
       { timeout: 5000 },
