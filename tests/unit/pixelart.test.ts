@@ -24,11 +24,11 @@ describe('Boss 阶段 2 调色板换色', () => {
     for (const key of BOSS_P1_KEYS) {
       const rows = GAME_PIXEL_ART[key];
       const p2 = remapBossP2Rows(rows);
-      // 双眼是原帧里的 `555` 团块: 行走/蓄势/发弹帧 rows 7–8, 冲锋帧 rows 11–12。
+      // 双眼是原帧里的 `555` 团块: 64×64 网格下为连续 3–4 行。
       const eyeRows = rows
         .map((row, y) => (row.includes('555') ? y : -1))
         .filter((y) => y >= 0);
-      expect(eyeRows).toHaveLength(2);
+      expect(eyeRows.length).toBeGreaterThanOrEqual(2);
       for (const y of eyeRows) {
         for (let x = 0; x < rows[y].length; x += 1) {
           if (rows[y][x] === '5') {
@@ -75,8 +75,8 @@ describe('Boss 阶段 2 调色板换色', () => {
       expect(changed).toBeGreaterThan(0);
       // 只换色不改形: 不透明像素数不变, 故受击闪剪影 (enemy_boss_hit) 对 P2 同样有效。
       expect(opaqueAfter).toBe(opaqueBefore);
-      // 换色后仍是合法精灵 (32×32、≤12 色)。
-      expect(validatePixelRows(p2).valid).toBe(true);
+      // 换色后仍是合法精灵 (64×64、≤12 色)。
+      expect(validatePixelRows(p2, p2.length).valid).toBe(true);
     }
   });
 

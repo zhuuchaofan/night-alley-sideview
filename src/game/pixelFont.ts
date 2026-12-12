@@ -337,3 +337,68 @@ export function addPixelText(
 
   return bmText;
 }
+
+export interface DomPixelTextOptions {
+  scale?: number;
+  color?: string;
+  srClassName?: string;
+}
+
+/**
+ * Renders `label` into a crisp pixelated <canvas> inside `node`, keeping an
+ * accessible visually-hidden <span> so screen readers and DOM text queries still work.
+ */
+export function renderPixelTextToElement(
+  node: HTMLElement,
+  label: string,
+  opts: DomPixelTextOptions = {},
+): boolean {
+  if (!label) {
+    node.replaceChildren();
+    return true;
+  }
+  const glyphs = Array.from(label, (char) => PIXEL_FONT_DATA.glyphs[char]);
+  if (glyphs.some((glyph) => !glyph)) {
+    return false;
+  }
+  const scale = opts.scale ?? 1;
+  const color = opts.color ?? '#FBF6E9';
+  const srClassName = opts.srClassName ?? 'pixel-sr';
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, glyphs.reduce((width, glyph) => width + glyph.advance, 0));
+  canvas.height = PIXEL_FONT_DATA.size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return false;
+  }
+  ctx.fillStyle = color;
+  let x = 0;
+  for (const glyph of glyphs) {
+    glyph.rows.forEach((row, y) => {
+      for (let i = 0; i < row.length; i += 1) {
+        if (row[i] === '1') {
+          ctx.fillRect(x + i + glyph.xoffset, y + glyph.yoffset, 1, 1);
+        }
+      }
+    });
+    x += glyph.advance;
+  }
+  const img = document.createElement('img');
+  img.src = canvas.toDataURL('image/png');
+  img.width = canvas.width;
+  img.height = canvas.height;
+  img.alt = '';
+  img.style.width = `${canvas.width * scale}px`;
+  img.style.height = `${canvas.height * scale}px`;
+  img.style.imageRendering = 'pixelated';
+  img.style.display = 'inline-block';
+  img.style.verticalAlign = 'middle';
+  img.setAttribute('aria-hidden', 'true');
+  img.draggable = false;
+
+  const accessible = document.createElement('span');
+  accessible.className = srClassName;
+  accessible.textContent = label;
+  node.replaceChildren(accessible, img);
+  return true;
+}

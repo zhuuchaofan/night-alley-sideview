@@ -6,6 +6,7 @@
  * 其余区域透传给画布 (门点击、菜单卡片点选不受影响)。
  * 按钮用 DOM 文本 + 系统字, 不新增像素字形、不碰字库。
  */
+import { renderPixelTextToElement } from './pixelFont.ts';
 import {
   clampTouchKnobOffset,
   computeTouchMoveX,
@@ -101,14 +102,16 @@ export function createTouchOverlay(
     btn.id = def.id;
     btn.className = 'touch-btn';
     btn.textContent = def.label;
+    renderPixelTextToElement(btn, def.label, {
+      scale: def.label === '开店' ? 1 : 2,
+      color: '#f2e3c6',
+      srClassName: 'pixel-sr',
+    });
     btn.setAttribute('aria-label', def.ariaLabel);
     btn.style.width = `${def.size}px`;
     btn.style.height = `${def.size}px`;
     btn.style.right = `${def.right}px`;
     btn.style.bottom = def.row === 1 ? '27%' : 'calc(27% + 76px)';
-    if (def.label === '开店') {
-      btn.style.fontSize = '17px';
-    }
     // 攻击按钮是唯一按住态按钮: 只接受首次落指的 pointerId, 第二指忽略;
     // pointercancel 是系统接管手势 (来电/通知/浏览器手势), 不结算挥剑, 只清状态
     // (Codex r1 B2: 原先 cancel 与松手共用回调、且任意一指抬起都会释放蓄力)。

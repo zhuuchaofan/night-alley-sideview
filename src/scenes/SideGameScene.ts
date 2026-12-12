@@ -71,7 +71,7 @@ import {
   SIDE_WALL_WIDTH,
   sideEnemyStatsForKind,
 } from '../game/balance.ts';
-import { addPixelText } from '../game/pixelFont.ts';
+import { addPixelText, parseHexColor, renderPixelTextToElement } from '../game/pixelFont.ts';
 import { computePlatformTileLayout, drawAlleyRoom, ensureGameTextures, PALETTE } from '../game/pixelart.ts';
 import {
   applySideKnockbackImpulse,
@@ -88,8 +88,6 @@ import {
   SIDE_DAMAGE_NUMBER_DURATION_MS,
   SIDE_DAMAGE_NUMBER_MAX_MERGED_LIFE,
   SIDE_DAMAGE_NUMBER_RISE_PX,
-  SIDE_DASH_AFTERIMAGE_ALPHA,
-  SIDE_DASH_AFTERIMAGE_STRETCH_X,
   SIDE_HIT_FLASH_SECONDS,
   SIDE_HURT_SHAKE_INTENSITY,
   SIDE_HURT_SHAKE_MS,
@@ -101,7 +99,6 @@ import {
   SIDE_PLAYER_BODY_OFFSET_X,
   SIDE_PLAYER_BODY_OFFSET_Y,
   SIDE_PLAYER_BODY_WIDTH,
-  SIDE_ROLL_AFTERIMAGE_ALPHA,
   SIDE_SQUASH_CROUCH,
   SIDE_SQUASH_CROUCH_SECONDS,
   SIDE_SQUASH_LAND,
@@ -380,6 +377,8 @@ export class SideGameScene extends Phaser.Scene {
   private shopHealLabel: string | null = null;
   /** play-fix r1: Boss 冲撞地面预警对象 (蓄势开始画、蓄势结束/换房/死亡时清)。 */
   private bossWarningObjs: Phaser.GameObjects.GameObject[] = [];
+  private bossWarningTween: Phaser.Tweens.Tween | null = null;
+  private screenFlashTween: Phaser.Tweens.Tween | null = null;
 
   /** 触屏虚拟输入 (S2 (d)): 摇杆模拟值 [-1, 1]、按住攻击标志、边缘触发标志。
    * 边缘标志由 update() 读后每帧清掉, 不滞留。 */
@@ -942,10 +941,12 @@ export class SideGameScene extends Phaser.Scene {
       .setVisible(false);
 
     this.screenFlash = this.add
-      .rectangle(ARENA_WIDTH / 2, ARENA_HEIGHT / 2, ARENA_WIDTH, ARENA_HEIGHT, 0xb03a2e, 0.25)
+      .rectangle(ARENA_WIDTH / 2, ARENA_HEIGHT / 2, ARENA_WIDTH, ARENA_HEIGHT)
+      .setFillStyle(0, 0)
+      .setStrokeStyle(6, 0xb03a2e)
       .setDepth(30)
       .setScrollFactor(0)
-      .setAlpha(0);
+      .setVisible(false);
   }
 
   private createHud(): void {
@@ -1592,8 +1593,9 @@ export class SideGameScene extends Phaser.Scene {
     this.squashTimer = 0;
     this.setPlayerVisualScale(1, 1);
     this.playerFlashTimer = 0;
-    this.tweens.killTweensOf(this.screenFlash);
-    this.screenFlash.setAlpha(0);
+    this.screenFlashTween?.stop();
+    this.screenFlashTween = null;
+    this.screenFlash.setVisible(false);
     this.wasAirborne = false;
     this.afterimageTimer = 0;
     this.speedLineTimer = 0;
@@ -1656,23 +1658,30 @@ export class SideGameScene extends Phaser.Scene {
     const x0 = enemy.sprite.x + (enemy.kind === 'elite' ? 0 : dir * 30);
     const line = this.add
       .rectangle(x0 + (dir * len) / 2, y, len, 8, 0xb03a2e)
-      .setDepth(5)
-      .setAlpha(0.85);
+      .setDepth(5);
     const arrow = this.add
       .triangle(x0 + dir * len, y, 0, -12, 0, 12, dir * 22, 0, 0xb03a2e)
-      .setDepth(5)
-      .setAlpha(0.9);
-    this.tweens.add({
-      targets: [line, arrow],
-      alpha: 0.35,
+      .setDepth(5);
+    let blinkState = false;
+    this.bossWarningTween?.stop();
+    this.bossWarningTween = this.tweens.addCounter({
+      from: 0,
+      to: 1,
       duration: 120,
-      yoyo: true,
       repeat: -1,
+      onRepeat: () => {
+        blinkState = !blinkState;
+        const col = blinkState ? 0x5a3a22 : 0xb03a2e;
+        line.setFillStyle(col);
+        arrow.setFillStyle(col);
+      },
     });
     this.bossWarningObjs.push(line, arrow);
   }
 
   private destroyBossWarning(): void {
+    this.bossWarningTween?.stop();
+    this.bossWarningTween = null;
     for (const obj of this.bossWarningObjs) {
       this.tweens.killTweensOf(obj);
       obj.destroy();
@@ -1874,7 +1883,10 @@ export class SideGameScene extends Phaser.Scene {
     btn.style.transform = 'translateX(-50%)';
     btn.style.minWidth = '120px';
     btn.style.height = '48px';
-    btn.style.fontSize = '18px';
+    btn.style.display = 'flex';
+    btn.style.alignItems = 'center';
+    btn.style.justifyContent = 'center';
+    renderPixelTextToElement(btn, '离开', { scale: 2, color: '#fbf6e9', srClassName: 'pixel-sr' });
     btn.style.zIndex = '30';
     btn.style.background = '#2e2118';
     btn.style.color = '#fbf6e9';
@@ -2169,23 +2181,15 @@ export class SideGameScene extends Phaser.Scene {
     );
 
     const slashTex = isHeavy ? 'slash_arc_evolved' : 'slash_arc';
+    const slashStep2 = isHeavy ? 'slash_arc_evolved_step2' : 'slash_arc_step2';
+    const slashStep3 = isHeavy ? 'slash_arc_evolved_step3' : 'slash_arc_step3';
     const slash = this.add
       .image(hitCenterX, hitCenterY, slashTex)
       .setFlipX(this.facing < 0)
       .setDisplaySize(width, height)
       .setDepth(12);
-    // The arc sweeps through the swing instead of sitting still: same
-    // world-space sweep in both facings (the flip mirrors the rotation).
     const sweepMs = isHeavy ? 180 : 120;
-    slash.setAngle(-28 * this.facing);
-    this.tweens.add({
-      targets: slash,
-      alpha: 0,
-      angle: 28 * this.facing,
-      scaleX: slash.scaleX * 1.15,
-      duration: sweepMs,
-      onComplete: () => slash.destroy(),
-    });
+    this.animateSteppedSlash(slash, slashStep2, slashStep3, width, height, sweepMs);
 
     let hitCount = 0;
     for (let i = this.enemies.length - 1; i >= 0; i -= 1) {
@@ -2301,21 +2305,20 @@ export class SideGameScene extends Phaser.Scene {
       height,
     );
 
+    const isTalisman = this.form === 'talisman';
     const fan = this.add
-      .image(hitCenterX, hitCenterY, 'slash_arc')
+      .image(hitCenterX, hitCenterY, isTalisman ? 'slash_arc_talisman_step1' : 'slash_arc')
       .setFlipX(this.facing < 0)
       .setDisplaySize(width, height)
-      .setTint(this.form === 'talisman' ? 0x4e7a5a : 0xe8b34b)
       .setDepth(12);
-    fan.setAngle(-24 * this.facing);
-    this.tweens.add({
-      targets: fan,
-      alpha: 0,
-      angle: 24 * this.facing,
-      scaleX: fan.scaleX * 1.15,
-      duration: 160,
-      onComplete: () => fan.destroy(),
-    });
+    this.animateSteppedSlash(
+      fan,
+      isTalisman ? 'slash_arc_talisman_step2' : 'slash_arc_step2',
+      isTalisman ? 'slash_arc_talisman_step3' : 'slash_arc_step3',
+      width,
+      height,
+      160,
+    );
 
     const dmg = this.getSwitchAttackDamage();
     let hitCount = 0;
@@ -2495,15 +2498,25 @@ export class SideGameScene extends Phaser.Scene {
       const angle = (Math.PI * 2 * i) / 7;
       const dist = 18 + (i % 3) * 8;
       const p = this.add
-        .rectangle(x, y, i % 3 === 0 ? 5 : 4, i % 3 === 0 ? 5 : 4, i % 2 === 0 ? 0xfbf6e9 : 0xe8b34b)
+        .rectangle(x, y, i % 3 === 0 ? 6 : 4, i % 3 === 0 ? 6 : 4, i % 2 === 0 ? 0xfbf6e9 : 0xe8b34b)
         .setDepth(13);
+      let step = 0;
       this.tweens.add({
         targets: p,
         x: x + Math.cos(angle) * dist,
         y: y + Math.sin(angle) * dist,
-        angle: i % 2 === 0 ? 140 : -140,
-        alpha: 0,
         duration: 240,
+        onUpdate: (tw) => {
+          const next = tw.progress >= 0.7 ? 2 : tw.progress >= 0.35 ? 1 : 0;
+          if (next !== step) {
+            step = next;
+            if (step === 1) {
+              p.setFillStyle(0xd9a066).setSize(4, 4);
+            } else {
+              p.setFillStyle(0x8a5a33).setSize(2, 2);
+            }
+          }
+        },
         onComplete: () => p.destroy(),
       });
     }
@@ -2540,11 +2553,18 @@ export class SideGameScene extends Phaser.Scene {
   private spawnFloatingNumber(x: number, y: number, text: string, color: string): void {
     const label = addPixelText(this, x, y, text, { size: 12, color, origin: 0.5 }).setDepth(18);
     this.floatingNumbers.push(label);
+    let step = 0;
     this.tweens.add({
       targets: label,
       y: y - 24,
-      alpha: 0,
       duration: 420,
+      onUpdate: (tw) => {
+        const next = tw.progress >= 0.72 ? 2 : tw.progress >= 0.4 ? 1 : 0;
+        if (next !== step) {
+          step = next;
+          label.setTint(parseHexColor(step === 1 ? PALETTE.oldPaper : PALETTE.copperBrown));
+        }
+      },
       onComplete: () => {
         const idx = this.floatingNumbers.indexOf(label);
         if (idx !== -1) {
@@ -2571,9 +2591,8 @@ export class SideGameScene extends Phaser.Scene {
         entry.amount += damage;
         entry.sinceLastHit = 0;
         entry.label.setText(`-${formatSideDamageNumber(entry.amount)}`);
-        // A late merge must not show the new total at the old fade's low
-        // alpha: restore full opacity, then fade over the remaining life.
-        entry.label.setAlpha(1);
+        // A late merge must restore the bright palette tier before stepping down again.
+        entry.label.setTint(parseHexColor(PALETTE.lanternYellow));
         // Refresh the rise from the current spot; the merged number lives
         // at most SIDE_DAMAGE_NUMBER_MAX_MERGED_LIFE from creation.
         this.tweens.killTweensOf(entry.label);
@@ -2581,11 +2600,20 @@ export class SideGameScene extends Phaser.Scene {
           150,
           (SIDE_DAMAGE_NUMBER_MAX_MERGED_LIFE - entry.totalLife) * 1000,
         );
+        let mergeStep = 0;
         this.tweens.add({
           targets: entry.label,
           y: entry.label.y - SIDE_DAMAGE_NUMBER_RISE_PX,
-          alpha: 0,
           duration: remainingMs,
+          onUpdate: (tw) => {
+            const next = tw.progress >= 0.72 ? 2 : tw.progress >= 0.4 ? 1 : 0;
+            if (next !== mergeStep) {
+              mergeStep = next;
+              entry.label.setTint(
+                parseHexColor(mergeStep === 1 ? PALETTE.oldPaper : PALETTE.copperBrown),
+              );
+            }
+          },
           onComplete: () => this.removeDamageNumber(entry),
         });
         return;
@@ -2612,11 +2640,18 @@ export class SideGameScene extends Phaser.Scene {
       totalLife: 0,
     };
     this.damageNumbers.push(entry);
+    let step = 0;
     this.tweens.add({
       targets: label,
       y: y - SIDE_DAMAGE_NUMBER_RISE_PX,
-      alpha: 0,
       duration: SIDE_DAMAGE_NUMBER_DURATION_MS,
+      onUpdate: (tw) => {
+        const next = tw.progress >= 0.72 ? 2 : tw.progress >= 0.4 ? 1 : 0;
+        if (next !== step) {
+          step = next;
+          label.setTint(parseHexColor(step === 1 ? PALETTE.oldPaper : PALETTE.copperBrown));
+        }
+      },
       onComplete: () => this.removeDamageNumber(entry),
     });
   }
@@ -2973,13 +3008,13 @@ export class SideGameScene extends Phaser.Scene {
       this.afterimageTimer += dt;
       if (this.afterimageTimer >= SIDE_AFTERIMAGE_INTERVAL_SECONDS) {
         this.afterimageTimer = 0;
-        this.spawnAfterimage(SIDE_ROLL_AFTERIMAGE_ALPHA, 1);
+        this.spawnAfterimage();
       }
     } else if (this.dashTimer > 0) {
       this.afterimageTimer += dt;
       if (this.afterimageTimer >= SIDE_AFTERIMAGE_INTERVAL_SECONDS) {
         this.afterimageTimer = 0;
-        this.spawnAfterimage(SIDE_DASH_AFTERIMAGE_ALPHA, SIDE_DASH_AFTERIMAGE_STRETCH_X);
+        this.spawnAfterimage();
       }
       this.speedLineTimer += dt;
       if (this.speedLineTimer >= 0.05) {
@@ -3100,13 +3135,20 @@ export class SideGameScene extends Phaser.Scene {
     for (let i = 0; i < 5; i += 1) {
       const angle = (Math.PI * 2 * i) / 5 - Math.PI / 2;
       const dist = 14 + (i % 2) * 6;
-      const p = this.add.rectangle(x, y, 3, 3, 0xf2e3c6).setDepth(13);
+      const p = this.add.rectangle(x, y, 4, 4, 0xf2e3c6).setDepth(13);
+      let step = 0;
       this.tweens.add({
         targets: p,
         x: x + Math.cos(angle) * dist,
         y: y + Math.sin(angle) * dist,
-        alpha: 0,
         duration: 150,
+        onUpdate: (tw) => {
+          const next = tw.progress >= 0.6 ? 1 : 0;
+          if (next !== step) {
+            step = next;
+            p.setFillStyle(0xe8b34b).setSize(2, 2);
+          }
+        },
         onComplete: () => p.destroy(),
       });
     }
@@ -3346,7 +3388,7 @@ export class SideGameScene extends Phaser.Scene {
         enemy.contactCooldown = enemy.attackCooldown;
         enemy.attackFlashTimer = 0.18;
         // 接触攻击即刻换攻击帧 (与下一帧纹理块的 attackFlash 分支一致):
-        // 有专属攻击帧的种用攻击帧, swift/boss 用剪影; 1.18 倍缩放保持原样。
+        // 有专属攻击帧的种用攻击帧, swift/boss 用剪影; 保持整数像素网格不放大。
         if (
           enemy.kind === 'paper' ||
           enemy.kind === 'lantern' ||
@@ -3357,7 +3399,7 @@ export class SideGameScene extends Phaser.Scene {
         } else {
           enemy.sprite.setTexture(enemyHitTextureKey(enemy.kind));
         }
-        this.setEnemyVisualScale(enemy.sprite, enemy.baseScale * 1.18);
+        this.setEnemyVisualScale(enemy.sprite, enemy.baseScale);
         this.spawnContactAttackSpark(
           (this.player.x + eBody.center.x) / 2,
           (this.player.y + eBody.center.y) / 2,
@@ -3753,12 +3795,19 @@ export class SideGameScene extends Phaser.Scene {
     for (let i = 0; i < 4; i += 1) {
       const angle = (Math.PI * 2 * i) / 4 + Math.PI / 4;
       const p = this.add.rectangle(x, y, 4, 4, 0xb03a2e).setDepth(14);
+      let step = 0;
       this.tweens.add({
         targets: p,
         x: x + Math.cos(angle) * 14,
         y: y + Math.sin(angle) * 14,
-        alpha: 0,
         duration: 160,
+        onUpdate: (tw) => {
+          const next = tw.progress >= 0.6 ? 1 : 0;
+          if (next !== step) {
+            step = next;
+            p.setFillStyle(0x5a3a22).setSize(2, 2);
+          }
+        },
         onComplete: () => p.destroy(),
       });
     }
@@ -3768,11 +3817,24 @@ export class SideGameScene extends Phaser.Scene {
     if (this.stageCleared || this.gameOverTriggered) return;
     this.hp = Math.max(0, this.hp - amount);
     this.playerFlashTimer = 0.14;
-    this.screenFlash.setAlpha(0.32);
-    this.tweens.add({
-      targets: this.screenFlash,
-      alpha: 0,
+    this.screenFlashTween?.stop();
+    this.screenFlash.setStrokeStyle(6, 0xb03a2e).setVisible(true);
+    let flashStep = 0;
+    this.screenFlashTween = this.tweens.addCounter({
+      from: 0,
+      to: 1,
       duration: 180,
+      onUpdate: (tw) => {
+        const next = tw.progress >= 0.5 ? 1 : 0;
+        if (next !== flashStep) {
+          flashStep = next;
+          this.screenFlash.setStrokeStyle(4, 0x5a3a22);
+        }
+      },
+      onComplete: () => {
+        this.screenFlash.setVisible(false);
+        this.screenFlashTween = null;
+      },
     });
     // Force: hurt feedback must win over a kill shake that is still running
     // (Phaser drops a shake request while one is running unless force is true).
@@ -3880,11 +3942,12 @@ export class SideGameScene extends Phaser.Scene {
     body.updateBounds();
   }
 
-  /** 缩放敌人显示但保持物理盒恒为 28x46 (精英/Boss/命中闪不放大碰撞盒)。 */
+  /** 缩放敌人显示但保持物理盒恒为 28x46 (适配 32/40/64 不同网格原点)。 */
   private setEnemyVisualScale(sprite: Phaser.Physics.Arcade.Sprite, scale: number): void {
     sprite.setScale(scale);
     const body = sprite.body as Phaser.Physics.Arcade.Body;
-    const comp = compensateEnemyBodyScale(scale);
+    const origin = sprite.displayOriginX || undefined;
+    const comp = compensateEnemyBodyScale(scale, scale, origin);
     body.setSize(comp.width, comp.height);
     body.setOffset(comp.offsetX, comp.offsetY);
     body.updateBounds();
@@ -3897,19 +3960,58 @@ export class SideGameScene extends Phaser.Scene {
     this.enemyBolts = [];
   }
 
-  private spawnAfterimage(alpha: number, stretchX: number): void {
+  private animateSteppedSlash(
+    sprite: Phaser.GameObjects.Image,
+    step2Tex: string,
+    step3Tex: string,
+    width: number,
+    height: number,
+    durationMs: number,
+  ): void {
+    let step = 0;
+    this.tweens.addCounter({
+      from: 0,
+      to: 1,
+      duration: durationMs,
+      onUpdate: (tw) => {
+        const next = tw.progress >= 0.7 ? 2 : tw.progress >= 0.35 ? 1 : 0;
+        if (next !== step) {
+          step = next;
+          if (step === 1) {
+            sprite
+              .setTexture(step2Tex)
+              .setDisplaySize(width, Math.round(height * 0.85));
+          } else {
+            sprite
+              .setTexture(step3Tex)
+              .setDisplaySize(Math.round(width * 0.85), Math.round(height * 0.65));
+          }
+        }
+      },
+      onComplete: () => sprite.destroy(),
+    });
+  }
+
+  private spawnAfterimage(): void {
+    const key = this.player.texture.key;
+    const step1 = this.textures.exists(`${key}_after_1`) ? `${key}_after_1` : 'player_idle_after_1';
+    const step2 = this.textures.exists(`${key}_after_2`) ? `${key}_after_2` : 'player_idle_after_2';
     const ghost = this.add
-      .image(this.player.x, this.player.y, this.player.texture.key)
+      .image(this.player.x, this.player.y, step1)
       .setFlipX(this.facing < 0)
-      .setAlpha(alpha)
       .setDepth(7);
-    if (stretchX !== 1) {
-      ghost.setScale(stretchX, 1);
-    }
-    this.tweens.add({
-      targets: ghost,
-      alpha: 0,
+    let step = 0;
+    this.tweens.addCounter({
+      from: 0,
+      to: 1,
       duration: SIDE_AFTERIMAGE_LIFETIME_MS,
+      onUpdate: (tw) => {
+        const next = tw.progress >= 0.5 ? 1 : 0;
+        if (next !== step) {
+          step = next;
+          ghost.setTexture(step2);
+        }
+      },
       onComplete: () => ghost.destroy(),
     });
   }
@@ -3918,12 +4020,23 @@ export class SideGameScene extends Phaser.Scene {
     const dir = this.dashDir;
     const y = this.player.y + (Math.random() - 0.5) * 36;
     const x = this.player.x - dir * (20 + Math.random() * 30);
-    const line = this.add.rectangle(x, y, 26, 2, 0xf2e3c6).setDepth(7).setAlpha(0.7);
+    const line = this.add.rectangle(x, y, 24, 2, 0xf2e3c6).setDepth(7);
+    let step = 0;
     this.tweens.add({
       targets: line,
       x: x - dir * 60,
-      alpha: 0,
       duration: 150,
+      onUpdate: (tw) => {
+        const next = tw.progress >= 0.65 ? 2 : tw.progress >= 0.35 ? 1 : 0;
+        if (next !== step) {
+          step = next;
+          if (step === 1) {
+            line.setFillStyle(0x8fa8c8).setSize(16, 2);
+          } else {
+            line.setFillStyle(0x2e4a73).setSize(8, 2);
+          }
+        }
+      },
       onComplete: () => line.destroy(),
     });
   }
@@ -3932,15 +4045,25 @@ export class SideGameScene extends Phaser.Scene {
     for (let i = 0; i < count; i += 1) {
       const dir = i % 2 === 0 ? 1 : -1;
       const puff = this.add
-        .rectangle(x + dir * (4 + i * 3), y - 2, 5, 3, 0xd9a066)
-        .setDepth(6)
-        .setAlpha(0.8);
+        .rectangle(x + dir * (4 + i * 3), y - 2, 6, 4, 0xd9a066)
+        .setDepth(6);
+      let step = 0;
       this.tweens.add({
         targets: puff,
         x: puff.x + dir * 14,
         y: puff.y - 6,
-        alpha: 0,
         duration: 300,
+        onUpdate: (tw) => {
+          const next = tw.progress >= 0.65 ? 2 : tw.progress >= 0.35 ? 1 : 0;
+          if (next !== step) {
+            step = next;
+            if (step === 1) {
+              puff.setFillStyle(0x8a5a33).setSize(4, 2);
+            } else {
+              puff.setFillStyle(0x5a3a22).setSize(2, 2);
+            }
+          }
+        },
         onComplete: () => puff.destroy(),
       });
     }

@@ -390,6 +390,59 @@ export function ensureGameTextures(scene: Phaser.Scene): void {
   pixelRowsToSilhouetteTexture(scene, 'enemy_elite_hit', GAME_PIXEL_ART.enemy_elite, PALETTE.paperWhite);
   // P2 与 P1 同剪影 (换色不改形状), 受击闪共用此键, 与阶段无关。
   pixelRowsToSilhouetteTexture(scene, 'enemy_boss_hit', GAME_PIXEL_ART.enemy_boss, PALETTE.paperWhite);
+
+  // 修复五: 刀光/残影分级调色板贴图 (Canvas2D 下不使用 alpha tween)。
+  const slashStep2Palette = remapPalette({
+    15: PALETTE.oldPaper,
+    5: PALETTE.copperBrown,
+    7: PALETTE.oldPaper,
+    13: PALETTE.copperBrown,
+  });
+  const slashStep3Palette = remapPalette({
+    15: PALETTE.copperBrown,
+    5: PALETTE.nightBlue,
+    7: PALETTE.nightBlue,
+    13: PALETTE.nightBlue,
+  });
+  pixelRowsToTexture(scene, 'slash_arc_step2', GAME_PIXEL_ART.slash_arc, slashStep2Palette);
+  pixelRowsToTexture(scene, 'slash_arc_step3', GAME_PIXEL_ART.slash_arc, slashStep3Palette);
+  pixelRowsToTexture(scene, 'slash_arc_evolved_step2', GAME_PIXEL_ART.slash_arc, remapPalette({
+    15: PALETTE.lanternYellow,
+    5: PALETTE.copperBrown,
+    7: PALETTE.oldPaper,
+    13: PALETTE.copperBrown,
+  }));
+  pixelRowsToTexture(scene, 'slash_arc_evolved_step3', GAME_PIXEL_ART.slash_arc, slashStep3Palette);
+  pixelRowsToTexture(scene, 'slash_arc_talisman_step1', GAME_PIXEL_ART.slash_arc, remapPalette({
+    15: PALETTE.jadeGreen,
+    5: PALETTE.jadeGreen,
+    7: PALETTE.candleLight,
+    13: PALETTE.jadeGreen,
+  }));
+  pixelRowsToTexture(scene, 'slash_arc_talisman_step2', GAME_PIXEL_ART.slash_arc, remapPalette({
+    15: PALETTE.jadeGreen,
+    5: PALETTE.nightBlue,
+    7: PALETTE.jadeGreen,
+    13: PALETTE.nightBlue,
+  }));
+  pixelRowsToTexture(scene, 'slash_arc_talisman_step3', GAME_PIXEL_ART.slash_arc, remapPalette({
+    15: PALETTE.nightBlue,
+    5: PALETTE.deepBlue,
+    7: PALETTE.nightBlue,
+    13: PALETTE.deepBlue,
+  }));
+
+  for (const frameKey of [
+    'player_idle',
+    'player_roll_1',
+    'player_roll_2',
+    'player_roll_3',
+    'player_dash_1',
+    'player_dash_2',
+  ] as const) {
+    pixelRowsToSilhouetteTexture(scene, `${frameKey}_after_1`, GAME_PIXEL_ART[frameKey], PALETTE.silverBlue);
+    pixelRowsToSilhouetteTexture(scene, `${frameKey}_after_2`, GAME_PIXEL_ART[frameKey], PALETTE.nightBlue);
+  }
 }
 
 /**
