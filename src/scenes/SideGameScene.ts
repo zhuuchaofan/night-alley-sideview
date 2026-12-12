@@ -173,7 +173,7 @@ interface EnemyUnit {
   appliedKnockY: number;
   /** 敌人自己的碰撞体 (地面 + 平台); 敌人销毁时显式 destroy, 不留残留。 */
   colliders: Phaser.Physics.Arcade.Collider[];
-  shadow?: Phaser.GameObjects.Ellipse;
+  shadow?: Phaser.GameObjects.Graphics;
 }
 
 interface EnemyBolt {
@@ -846,7 +846,7 @@ export class SideGameScene extends Phaser.Scene {
     this.roomDecor.push(this.add.tileSprite(0, 0, width, 64, 'bg_sky').setOrigin(0).setDepth(0));
     this.middleLayer = [
       this.add.tileSprite(0, 64, ARENA_WIDTH, 64, 'bg_houses'),
-      this.add.tileSprite(0, 128, ARENA_WIDTH, ARENA_HEIGHT - 128, 'alley_wall_tile').setAlpha(0.28),
+      this.add.tileSprite(0, 128, ARENA_WIDTH, ARENA_HEIGHT - 128, 'bg_wall_tile'),
     ];
     for (const tile of this.middleLayer) {
       this.roomDecor.push(tile.setOrigin(0).setScrollFactor(0).setDepth(1));
@@ -949,7 +949,7 @@ export class SideGameScene extends Phaser.Scene {
   }
 
   private createHud(): void {
-    this.add.rectangle(ARENA_WIDTH / 2, HUD_HEIGHT / 2, ARENA_WIDTH, HUD_HEIGHT, 0x10182b, 0.92).setDepth(20);
+    this.add.rectangle(ARENA_WIDTH / 2, HUD_HEIGHT / 2, ARENA_WIDTH, HUD_HEIGHT, 0x10182b).setDepth(20);
     this.add.rectangle(ARENA_WIDTH / 2, HUD_HEIGHT, ARENA_WIDTH, 2, 0xc9973f).setDepth(20);
 
     for (const x of [166, 284, 426, 620, 796]) {
@@ -1367,7 +1367,13 @@ export class SideGameScene extends Phaser.Scene {
       appliedKnockY: 0,
       colliders,
       shadow: kind === 'elite'
-        ? this.add.ellipse(footX, surfaceY, 58, 8, 0x17120c, 0.88).setDepth(6)
+        ? this.add.graphics()
+            .setPosition(footX, surfaceY)
+            .setDepth(6)
+            .fillStyle(0x17120c, 1)
+            .fillRect(-28, -2, 56, 4)
+            .fillRect(-20, -4, 40, 2)
+            .fillRect(-20, 2, 40, 2)
         : undefined,
     });
   }
