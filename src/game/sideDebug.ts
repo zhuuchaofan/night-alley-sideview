@@ -143,9 +143,19 @@ export interface SideviewDebugState {
   shopHealLabel?: string | null;
   bossWarningVisible?: boolean;
   roomBanner?: string;
-  pickups?: { x: number; y: number; kind: 'coin' | 'oil'; value: number }[];
+  pickups?: { x: number; y: number; kind: 'coin' | 'oil' | 'heal'; value: number }[];
   heavyDamage?: number;
   rollCooldown?: number;
+  boonMenuOpen?: boolean;
+  pauseMenuOpen?: boolean;
+  buildPanelOpen?: boolean;
+  boonCount?: number;
+  boonLevels?: Record<string, number>;
+  evolutions?: string[];
+  comboStep?: number;
+  airPlunging?: boolean;
+  trapsAlive?: number;
+  affixedEnemies?: number;
 }
 
 export type SceneSideviewDebugState = Omit<SideviewDebugState, 'soundMuted' | 'bgmStarted'>;

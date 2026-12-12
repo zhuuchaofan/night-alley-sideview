@@ -260,6 +260,10 @@ test.describe('S2 (d): 触屏操作', () => {
       undefined,
       { timeout: 5000 },
     );
+    if ((await getState(page)).boonMenuOpen) {
+      await tapGamePoint(page, 240, 272);
+      await page.waitForFunction(() => !window.__SIDEVIEW_DEBUG__?.getState().boonMenuOpen);
+    }
     const after = await getState(page);
     expect(after.curse).toBe('blood_pact');
     await expect(page.locator('#touch-overlay')).toBeVisible();
@@ -268,6 +272,10 @@ test.describe('S2 (d): 触屏操作', () => {
   test('触屏点门进房', async ({ page }) => {
     await startGame(page, 1001);
     await clearCurrentRoom(page);
+    if ((await getState(page)).boonMenuOpen) {
+      await tapGamePoint(page, 240, 272);
+      await page.waitForFunction(() => !window.__SIDEVIEW_DEBUG__?.getState().boonMenuOpen);
+    }
     const before = await getState(page);
     expect(before.doors.length).toBeGreaterThan(0);
     await tapDoor(page, 0);
@@ -291,6 +299,10 @@ test.describe('S2 (d): 触屏操作', () => {
     await clearCurrentRoom(page);
     await tapGamePoint(page, 252, 270);
     await page.waitForFunction(() => !window.__SIDEVIEW_DEBUG__?.getState().curseMenuOpen);
+    if ((await getState(page)).boonMenuOpen) {
+      await tapGamePoint(page, 240, 272);
+      await page.waitForFunction(() => !window.__SIDEVIEW_DEBUG__?.getState().boonMenuOpen);
+    }
     let state = await getState(page);
     expect(state.doors).toHaveLength(2);
     await tapDoor(page, 0);
@@ -305,6 +317,10 @@ test.describe('S2 (d): 触屏操作', () => {
     await clearCurrentRoom(page);
     await tapGamePoint(page, 252, 270);
     await page.waitForFunction(() => !window.__SIDEVIEW_DEBUG__?.getState().curseMenuOpen);
+    if ((await getState(page)).boonMenuOpen) {
+      await tapGamePoint(page, 240, 272);
+      await page.waitForFunction(() => !window.__SIDEVIEW_DEBUG__?.getState().boonMenuOpen);
+    }
     state = await getState(page);
     expect(state.doors).toHaveLength(2);
     await tapDoor(page, 1);

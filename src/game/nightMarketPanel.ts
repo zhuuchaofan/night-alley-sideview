@@ -1,4 +1,6 @@
 import { renderPixelTextToElement } from './pixelFont.ts';
+import { formatTime } from './balance.ts';
+import { loadBestRecord } from './bestRecord.ts';
 import {
   buyLamp, canBuyLamp, emptyMarket, LAMPS, LAMP_IDS, loadMarket,
   NIGHT_MARKET_KEY, settle, transactMarket, type MarketSave, type Outcome, type Settlement,
@@ -123,9 +125,21 @@ export function showNightMarket(
       }
     } else {
       if (!result.won) text(panel, 'p', `${result.room}　${result.cause}`);
-      text(panel, 'p', `杀敌 ${result.kills}　剩余铜钱 ${result.coins}　铜钱带回 0`);
+      else text(panel, 'p', `到达房间 ${result.room}`);
+      const elapsed = result.elapsedSeconds !== undefined ? formatTime(result.elapsedSeconds) : '00:00';
+      text(panel, 'p', `用时 ${elapsed}　杀敌 ${result.kills}　剩余铜钱 ${result.coins}　铜钱带回 0`);
       text(panel, 'p', `带回 灯油 +${summary.oil}／心魔核 +${summary.core}`);
       if (current?.duplicateOil) text(panel, 'p', '同种子精英灯油已领');
+      const boonList = result.boons?.length
+        ? result.boons.map((b) => `${b.name}Lv${b.level}`).join(' · ')
+        : '无';
+      text(panel, 'p', `本局构筑：${boonList}`);
+      if (result.evolutions?.length) {
+        text(panel, 'p', `进化觉醒：${result.evolutions.join(' · ')}`);
+      }
+      const best = loadBestRecord();
+      const bestTime = best.fastestWinSeconds !== null ? formatTime(best.fastestWinSeconds) : '--:--';
+      text(panel, 'p', `最佳纪录：最高第 ${best.bestRoomIndex + 1}/6 房 · 最多杀敌 ${best.bestKills} · 最快通关 ${bestTime}`);
     }
     if (message) text(panel, 'p', message).setAttribute('role', 'status');
     const actions = text(panel, 'footer', '');
@@ -156,6 +170,7 @@ export function showNightMarket(
     if (message && !stale && retryWrite) button(actions, '重试保存', retryWrite);
     const retry = button(actions, '同种子重开 [R]', () => leave(true));
     button(actions, '新一局', () => leave(false));
+    button(actions, '返回标题 [Esc]', () => leave(false, true));
     if (!market && !summary.oil && !summary.core && !confirmLeave) retry.focus({ preventScroll: true });
   };
   const onKey = (event: KeyboardEvent): void => {

@@ -831,13 +831,27 @@ export function drawAlleyRoom(
       paper(348, 375);
       bracket(666, 232);
       lantern(666, 262, 240);
+      // 夜市街主题: 暖色灯串与木牌摊招
+      for (let lx = 380; lx <= 620; lx += 60) {
+        rect(0x2e2118, lx, 232, 2, 18);
+        rect(0xe8b34b, lx - 4, 250, 10, 12);
+        rect(0xf2e3c6, lx - 2, 252, 6, 8);
+      }
+      rect(0xb03a2e, 460, 268, 28, 44);
+      rect(0xe8b34b, 464, 272, 20, 4);
     } else if (type === 'combat') {
+      // 后巷主题: 暗青石墙、排水管与冷月窗
       bracket(102, 238);
       roof(64, 224, 180);
       prop('decor_stall', 448, 352, 3, 2);
       crate(520, 476);
       paper(542, 426);
       roof(794, 192, 102);
+      rect(0x4e739e, 310, 230, 8, 270);
+      rect(0x8fa8c8, 312, 230, 2, 270);
+      rect(0x8fa8c8, 712, 272, 30, 44);
+      rect(0x4e739e, 716, 276, 22, 36);
+      vents(610, 440);
     } else if (type === 'chest') {
       // 烛台贴着箱右角，光只擦过近旁石面。
       rect(0x10182b, 402, 364, 154, 136);

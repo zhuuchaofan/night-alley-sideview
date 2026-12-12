@@ -1,6 +1,10 @@
 import { ScrollCamera } from '../game/scrollCamera.ts';
 import Phaser from 'phaser';
 import {
+  AFFIX_EXPLOSIVE_DAMAGE,
+  AFFIX_EXPLOSIVE_ENEMY_DAMAGE,
+  AFFIX_EXPLOSIVE_RADIUS,
+  AFFIX_VAMPIRIC_HEAL,
   ARENA_HEIGHT,
   ARENA_WIDTH,
   BOSS_DEMON_CORE_DROP,
@@ -10,12 +14,14 @@ import {
   type CurseId,
   ELITE_LAMP_OIL_DROP,
   type EnemyKind,
+  EVO_SWORD_WAVE_DAMAGE,
+  EVO_SWORD_WAVE_RANGE,
+  EVO_SWORD_WAVE_SPEED,
   HUD_HEIGHT,
   PLAYER_MAX_HP,
   PLAYER_SPEED,
   type PlayerForm,
   SHOP_COUNTER_INTERACT_RADIUS,
-
   SHOP_ITEMS,
   type ShopItemId,
   SHOOTER_BOLT_DAMAGE,
@@ -23,6 +29,7 @@ import {
   SHOOTER_FIRE_COOLDOWN,
   SHOOTER_RANGE,
   SHOOTER_RETREAT_DIST,
+  SIDE_AIR_PLUNGE_SPEED,
   SIDE_BOSS_CHASE_MS,
   SIDE_BOSS_CHASE_MS_P2,
   SIDE_BOSS_LUNGE_MS,
@@ -54,8 +61,6 @@ import {
   SIDE_ROLL_SPEED,
   SIDE_SWING_COOLDOWN,
   SIDE_SWING_DAMAGE,
-  SIDE_SWING_HEIGHT,
-  SIDE_SWING_WIDTH,
   SIDE_SWITCH_ATTACK_DAMAGE,
   SIDE_SWITCH_ATTACK_HEIGHT,
   SIDE_SWITCH_ATTACK_RANGE,
@@ -69,8 +74,50 @@ import {
   SIDE_TALISMAN_SPEED,
   SIDE_TALISMAN_VISUAL_DURATION,
   SIDE_WALL_WIDTH,
+  TRAP_BARREL_DAMAGE,
+  TRAP_BARREL_RADIUS,
+  TRAP_LANTERN_DAMAGE,
+  TRAP_LANTERN_FALL_SPEED,
+  TRAP_LANTERN_WIDTH,
+  TRAP_SPIKE_ACTIVE_MS,
+  TRAP_SPIKE_CYCLE_MS,
+  TRAP_SPIKE_DAMAGE,
+  TRAP_SPIKE_WARN_MS,
   sideEnemyStatsForKind,
 } from '../game/balance.ts';
+import {
+  addBoon,
+  BOON_DEFS,
+  BOON_PATH_LABELS,
+  computeBoonModifiers,
+  createBoonState,
+  EVOLUTION_DEFS,
+  getBoonLevel,
+  getUnlockedEvolutions,
+  MAX_BOON_LEVEL,
+  rollBoonChoices,
+  vitalityBonusForLevel,
+  type BoonId,
+  type BoonLevels,
+  type BoonModifiers,
+  type BoonPath,
+} from '../game/boons.ts';
+import {
+  advanceCombo,
+  AIR_PLUNGE_SPEC,
+  AIR_SLASH_SPEC,
+  createComboState,
+  getComboStrikeSpec,
+  resetCombo,
+  type ComboState,
+} from '../game/combo.ts';
+import {
+  AFFIX_DEFS,
+  applyAffixToConfig,
+  pickEnemyAffix,
+  type EnemyAffixId,
+} from '../game/affixes.ts';
+import { updateBestRecord } from '../game/bestRecord.ts';
 import { addPixelText, parseHexColor, renderPixelTextToElement } from '../game/pixelFont.ts';
 import { computePlatformTileLayout, drawAlleyRoom, ensureGameTextures, PALETTE } from '../game/pixelart.ts';
 import {
@@ -119,6 +166,7 @@ import {
   type RoomTemplate,
   type RoomType,
   type StageChain,
+  type TrapKind,
 } from '../game/rooms.ts';
 import { consumePendingSeed, newRandomSeed, setPendingSeed } from '../game/seedStore.ts';
 import { emptyMarket, loadMarket, type Outcome } from "../game/nightMarket.ts";
@@ -171,6 +219,8 @@ interface EnemyUnit {
   /** 敌人自己的碰撞体 (地面 + 平台); 敌人销毁时显式 destroy, 不留残留。 */
   colliders: Phaser.Physics.Arcade.Collider[];
   shadow?: Phaser.GameObjects.Graphics;
+  affix: EnemyAffixId | null;
+  affixTag?: Phaser.GameObjects.BitmapText;
 }
 
 interface EnemyBolt {
@@ -186,11 +236,47 @@ interface TalismanProjectile {
   sprite: Phaser.GameObjects.Image;
   dir: 1 | -1;
   vx: number;
+  vy: number;
   rangeLeft: number;
+  damage: number;
+  pierceLeft: number;
+  hitIds: Set<number>;
+}
+
+interface SwordWaveProjectile {
+  sprite: Phaser.GameObjects.Image;
+  dir: 1 | -1;
+  vx: number;
+  rangeLeft: number;
+  damage: number;
+  hitIds: Set<number>;
+}
+
+interface TrapUnit {
+  id: number;
+  kind: TrapKind;
+  sprite: Phaser.GameObjects.Image;
+  x: number;
+  y: number;
+  active: boolean;
+  falling: boolean;
+  vy: number;
+  triggered: boolean;
+  timerMs: number;
+  spikeState: 'idle' | 'warn' | 'active';
+  warnRect?: Phaser.GameObjects.Rectangle;
+}
+
+interface RollEcho {
+  x: number;
+  y: number;
+  timer: number;
+  sprite: Phaser.GameObjects.Image;
+  hitIds: Set<number>;
   damage: number;
 }
 
-type PickupKind = 'coin' | 'oil';
+type PickupKind = 'coin' | 'oil' | 'heal';
 
 function roomEnemyBaseCoins(base: number, type: RoomType): number {
   return (type === 'entrance' || type === 'combat') && base === 1 ? 2 : base;
@@ -278,7 +364,24 @@ export class SideGameScene extends Phaser.Scene {
   private shopPurchased = new Set<ShopItemId>();
   private swordDamageBonus = 0;
   private talismanDamageBonus = 0;
-  private activeOverlay: 'curse' | 'shop' | null = null;
+  private activeOverlay: 'curse' | 'shop' | 'boon' | 'pause' | 'build' | null = null;
+  private pauseControlsOpen = false;
+  private boons: BoonLevels = createBoonState();
+  private boonOrder: BoonId[] = [];
+  private boonMods: BoonModifiers = computeBoonModifiers({});
+  private boonChoicesPending: BoonId[] = [];
+  private boonChosenThisRoom = false;
+  private comboState: ComboState = createComboState();
+  private isAirPlunging = false;
+  private airJumpsUsed = 0;
+  private dashCritReady = false;
+  private talismanHitCounter = 0;
+  private playerHurtIframeTimer = 0;
+  private runElapsedSeconds = 0;
+  private traps: TrapUnit[] = [];
+  private nextTrapId = 1;
+  private swordWaves: SwordWaveProjectile[] = [];
+  private rollEchoes: RollEcho[] = [];
   private overlayObjects: Phaser.GameObjects.GameObject[] = [];
   private shopHintText!: Phaser.GameObjects.BitmapText;
   private roomCleared = false;
@@ -413,6 +516,7 @@ export class SideGameScene extends Phaser.Scene {
   private chargeLabel!: Phaser.GameObjects.BitmapText;
 
   private hpText!: Phaser.GameObjects.BitmapText;
+  private hpBarFill!: Phaser.GameObjects.Rectangle;
   private enemiesText!: Phaser.GameObjects.BitmapText;
   private routeDots!: Phaser.GameObjects.Graphics;
   private roomText!: Phaser.GameObjects.BitmapText;
@@ -421,7 +525,10 @@ export class SideGameScene extends Phaser.Scene {
   private rollHudText!: Phaser.GameObjects.BitmapText;
   private dashHudText!: Phaser.GameObjects.BitmapText;
   private formHudText!: Phaser.GameObjects.BitmapText;
+  private formBadgeBg!: Phaser.GameObjects.Rectangle;
   private curseHudText!: Phaser.GameObjects.BitmapText;
+  private boonHudItems: Phaser.GameObjects.GameObject[] = [];
+  private boonHudBar!: Phaser.GameObjects.Rectangle;
   private bossBarBg!: Phaser.GameObjects.Rectangle;
   private bossBarFill!: Phaser.GameObjects.Rectangle;
   private bossBarLabel!: Phaser.GameObjects.BitmapText;
@@ -610,6 +717,16 @@ export class SideGameScene extends Phaser.Scene {
         hudFormText: this.formHudText.text,
         hudCurseText: this.curseHudText.visible ? this.curseHudText.text : '',
         hudPickupsText: this.pickupsHudText.text,
+        boonMenuOpen: this.activeOverlay === 'boon',
+        pauseMenuOpen: this.activeOverlay === 'pause',
+        buildPanelOpen: this.activeOverlay === 'build',
+        boonCount: this.boonOrder.length,
+        boonLevels: { ...this.boons },
+        evolutions: getUnlockedEvolutions(this.boons),
+        comboStep: this.comboState.step,
+        airPlunging: this.isAirPlunging,
+        trapsAlive: this.traps.filter((t) => t.active).length,
+        affixedEnemies: this.enemies.filter((e) => e.affix !== null).length,
         };
       },
       spawnEnemyNearPlayer: (kind: EnemyKind = 'paper') => {
@@ -771,6 +888,24 @@ export class SideGameScene extends Phaser.Scene {
     this.swordDamageBonus = 0;
     this.talismanDamageBonus = 0;
     this.activeOverlay = null;
+    this.pauseControlsOpen = false;
+    this.boons = createBoonState();
+    this.boonOrder = [];
+    this.boonMods = computeBoonModifiers(this.boons);
+    this.boonChoicesPending = [];
+    this.boonChosenThisRoom = false;
+    this.lastBoonHudSig = '__reset__';
+    this.comboState = createComboState();
+    this.isAirPlunging = false;
+    this.airJumpsUsed = 0;
+    this.dashCritReady = false;
+    this.talismanHitCounter = 0;
+    this.playerHurtIframeTimer = 0;
+    this.runElapsedSeconds = 0;
+    this.traps = [];
+    this.nextTrapId = 1;
+    this.swordWaves = [];
+    this.rollEchoes = [];
     this.overlayObjects = [];
     this.roomCleared = false;
     this.gameOverTriggered = false;
@@ -953,19 +1088,38 @@ export class SideGameScene extends Phaser.Scene {
     this.add.rectangle(ARENA_WIDTH / 2, HUD_HEIGHT / 2, ARENA_WIDTH, HUD_HEIGHT, 0x10182b).setDepth(20);
     this.add.rectangle(ARENA_WIDTH / 2, HUD_HEIGHT, ARENA_WIDTH, 2, 0xc9973f).setDepth(20);
 
-    for (const x of [166, 284, 426, 620, 796]) {
+    for (const x of [174, 272, 424, 622, 804]) {
       this.add.rectangle(x, 22, 2, 24, 0x2e4a73).setDepth(21);
     }
-    this.hpText = addPixelText(this, 16, 22, '', { size: 24, color: PALETTE.paperWhite, origin: [0, 0.5] }).setDepth(21);
-    this.enemiesText = addPixelText(this, 186, 22, '', { size: 24, color: PALETTE.oldPaper, origin: [0, 0.5] }).setDepth(21);
+    // 图形化血条 + 数值
+    this.add.rectangle(14, 14, 96, 12, 0xc9973f).setOrigin(0, 0.5).setDepth(21);
+    this.add.rectangle(16, 14, 92, 8, 0x17120c).setOrigin(0, 0.5).setDepth(21);
+    this.hpBarFill = this.add.rectangle(16, 14, 92, 8, 0xb03a2e).setOrigin(0, 0.5).setDepth(22);
+    this.hpText = addPixelText(this, 116, 14, '', { size: 12, color: PALETTE.paperWhite, origin: [0, 0.5] }).setDepth(21);
+    // 强化构筑栏 (可点击或按 Tab 打开构筑面板)
+    this.add.rectangle(14, 32, 150, 14, 0x2e4a73).setOrigin(0, 0.5).setDepth(21);
+    this.boonHudBar = this.add.rectangle(16, 32, 146, 10, 0x1b2a4a)
+      .setOrigin(0, 0.5).setDepth(21).setInteractive({ useHandCursor: true });
+    this.boonHudBar.on('pointerdown', () => {
+      if (this.activeOverlay === null && !this.physics.world.isPaused && !this.gameOverTriggered && !this.stageCleared) {
+        this.openBuildPanel();
+      } else if (this.activeOverlay === 'build') {
+        this.closeOverlay();
+      }
+    });
+    this.boonHudItems = [];
+
+    this.enemiesText = addPixelText(this, 184, 22, '', { size: 24, color: PALETTE.oldPaper, origin: [0, 0.5] }).setDepth(21);
     this.routeDots = this.add.graphics().setDepth(21);
-    this.roomText = addPixelText(this, 304, 14, '', { size: 24, color: PALETTE.candleLight, origin: [0, 0.5] }).setDepth(21);
-    this.coinsText = addPixelText(this, 446, 22, '', { size: 12, color: PALETTE.lanternYellow, origin: [0, 0.5] }).setDepth(21);
-    this.pickupsHudText = addPixelText(this, 534, 22, '', { size: 12, color: PALETTE.oldPaper, origin: [0, 0.5] }).setDepth(21);
-    this.rollHudText = addPixelText(this, 638, 22, '', { size: 12, color: PALETTE.silverBlue, origin: [0, 0.5] }).setDepth(21);
-    this.dashHudText = addPixelText(this, 718, 22, '', { size: 12, color: PALETTE.oldPaper, origin: [0, 0.5] }).setDepth(21);
-    this.formHudText = addPixelText(this, 814, 14, '', { size: 12, color: PALETTE.paperWhite, origin: [0, 0.5] }).setDepth(21);
-    this.curseHudText = addPixelText(this, 814, 30, '', { size: 12, color: PALETTE.vermilion, origin: [0, 0.5] })
+    this.roomText = addPixelText(this, 290, 14, '', { size: 24, color: PALETTE.candleLight, origin: [0, 0.5] }).setDepth(21);
+    this.coinsText = addPixelText(this, 434, 14, '', { size: 12, color: PALETTE.lanternYellow, origin: [0, 0.5] }).setDepth(21);
+    this.pickupsHudText = addPixelText(this, 434, 30, '', { size: 12, color: PALETTE.oldPaper, origin: [0, 0.5] }).setDepth(21);
+    this.rollHudText = addPixelText(this, 632, 14, '', { size: 12, color: PALETTE.silverBlue, origin: [0, 0.5] }).setDepth(21);
+    this.dashHudText = addPixelText(this, 632, 30, '', { size: 12, color: PALETTE.oldPaper, origin: [0, 0.5] }).setDepth(21);
+    this.formBadgeBg = this.add.rectangle(812, 14, 108, 16, 0xc9973f).setOrigin(0, 0.5).setDepth(21);
+    this.add.rectangle(814, 14, 104, 12, 0x2e2118).setOrigin(0, 0.5).setDepth(21);
+    this.formHudText = addPixelText(this, 818, 14, '', { size: 12, color: PALETTE.paperWhite, origin: [0, 0.5] }).setDepth(22);
+    this.curseHudText = addPixelText(this, 814, 32, '', { size: 12, color: PALETTE.vermilion, origin: [0, 0.5] })
       .setDepth(21)
       .setVisible(false);
 
@@ -1097,6 +1251,9 @@ export class SideGameScene extends Phaser.Scene {
         this.selectCurse(CURSE_ORDER[idx]);
       } else if (this.activeOverlay === 'shop') {
         this.buyShopItem(SHOP_ITEMS[idx].id);
+      } else if (this.activeOverlay === 'boon') {
+        const boonId = this.boonChoicesPending[idx];
+        if (boonId) this.selectBoon(boonId);
       }
     };
     const onKey1 = (): void => onDigitChoice(0);
@@ -1104,9 +1261,37 @@ export class SideGameScene extends Phaser.Scene {
     const onKey3 = (): void => onDigitChoice(2);
 
     const onEscape = (): void => {
-      if (this.activeOverlay === 'shop') {
+      if (this.gameOverTriggered || this.stageCleared) return;
+      if (this.activeOverlay === 'shop' || this.activeOverlay === 'build') {
         this.closeOverlay();
         return;
+      }
+      if (this.activeOverlay === 'pause') {
+        if (this.pauseControlsOpen) {
+          this.pauseControlsOpen = false;
+          this.buildPauseMenu();
+        } else {
+          this.closeOverlay();
+        }
+        return;
+      }
+      if (this.activeOverlay === null && !this.doorUsed && !this.transitioning) {
+        this.openPauseMenu();
+      }
+    };
+
+    const onKeyDownP = (event: KeyboardEvent): void => {
+      if (event.repeat) return;
+      onEscape();
+    };
+
+    const onKeyDownTab = (event: KeyboardEvent): void => {
+      event.preventDefault();
+      if (event.repeat || this.gameOverTriggered || this.stageCleared) return;
+      if (this.activeOverlay === 'build') {
+        this.closeOverlay();
+      } else if (this.activeOverlay === null && !this.physics.world.isPaused) {
+        this.openBuildPanel();
       }
     };
 
@@ -1118,6 +1303,8 @@ export class SideGameScene extends Phaser.Scene {
     kb.on('keydown-TWO', onKey2);
     kb.on('keydown-THREE', onKey3);
     kb.on('keydown-ESC', onEscape);
+    kb.on('keydown-P', onKeyDownP);
+    kb.on('keydown-TAB', onKeyDownTab);
 
     const cleanup = (): void => {
       this.events.off(Phaser.Scenes.Events.DESTROY, cleanup);
@@ -1135,6 +1322,8 @@ export class SideGameScene extends Phaser.Scene {
       kb.off('keydown-TWO', onKey2);
       kb.off('keydown-THREE', onKey3);
       kb.off('keydown-ESC', onEscape);
+      kb.off('keydown-P', onKeyDownP);
+      kb.off('keydown-TAB', onKeyDownTab);
     };
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, cleanup);
     this.events.once(Phaser.Scenes.Events.DESTROY, cleanup);
@@ -1313,7 +1502,15 @@ export class SideGameScene extends Phaser.Scene {
     kind: EnemyKind = 'paper',
     frozen = false,
   ): void {
-    const cfg = sideEnemyStatsForKind(kind);
+    const baseCfg = sideEnemyStatsForKind(kind);
+    const enemyId = this.nextEnemyId++;
+    const affix = frozen
+      ? null
+      : pickEnemyAffix(kind, this.roomIndex, () => {
+          const h = Math.imul((this.runSeed ^ (enemyId * 2654435761)) >>> 0, 1597334677) >>> 0;
+          return (h % 10000) / 10000;
+        });
+    const cfg = applyAffixToConfig(baseCfg, affix);
     const sprite = this.physics.add
       .sprite(footX, surfaceY - 22, enemyTextureKey(kind))
       .setDepth(7);
@@ -1334,8 +1531,18 @@ export class SideGameScene extends Phaser.Scene {
       this.physics.add.collider(sprite, this.platforms),
     ];
 
+    let affixTag: Phaser.GameObjects.BitmapText | undefined;
+    if (affix) {
+      const def = AFFIX_DEFS[affix];
+      affixTag = addPixelText(this, footX, surfaceY - 56, def.badge, {
+        size: 12,
+        color: def.color,
+        origin: 0.5,
+      }).setDepth(14);
+    }
+
     this.enemies.push({
-      id: this.nextEnemyId++,
+      id: enemyId,
       kind,
       sprite,
       maxHp: cfg.maxHp,
@@ -1367,6 +1574,8 @@ export class SideGameScene extends Phaser.Scene {
       appliedKnockX: 0,
       appliedKnockY: 0,
       colliders,
+      affix,
+      affixTag,
       shadow: kind === 'elite'
         ? this.add.graphics()
             .setPosition(footX, surfaceY)
@@ -1389,6 +1598,7 @@ export class SideGameScene extends Phaser.Scene {
       collider.destroy();
     }
     enemy.colliders = [];
+    enemy.affixTag?.destroy();
     enemy.shadow?.destroy();
     enemy.sprite.destroy();
   }
@@ -1437,6 +1647,7 @@ export class SideGameScene extends Phaser.Scene {
     }
 
     this.roomDecor.push(...drawAlleyRoom(this, template, this.roomIndex));
+    this.spawnTraps(template);
 
     this.resetPlayerForRoom();
     this.showDoors();
@@ -1468,9 +1679,9 @@ export class SideGameScene extends Phaser.Scene {
       elite: '跳开冲撞 · 落地反击' };
     const tip = template.type === 'entrance' || template.type === 'elite' ? lesson[template.type]
       : this.roomIndex === 1 ? lesson.combat : '';
-    this.routeDots.clear().fillStyle(0x2e4a73).fillRect(308, 30, 100, 2);
+    this.routeDots.clear().fillStyle(0x2e4a73).fillRect(294, 30, 100, 2);
     for (let i = 0; i < 6; i += 1) {
-      const x = 304 + i * 20;
+      const x = 290 + i * 20;
       this.routeDots.lineStyle(2, i === this.roomIndex ? 0xe8b34b : 0x8fa8c8)
         .strokeRect(x, 27, 8, 8);
       if (i <= this.roomIndex) this.routeDots.fillStyle(i === 2 && this.chain.slots[2].chosen === 0 ? 0x8fa8c8 : 0xe8b34b).fillRect(x + 2, 29, 4, 4);
@@ -1520,6 +1731,23 @@ export class SideGameScene extends Phaser.Scene {
       proj.sprite.destroy();
     }
     this.talismanProjectiles = [];
+    for (const wave of this.swordWaves) {
+      wave.sprite.destroy();
+    }
+    this.swordWaves = [];
+    for (const echo of this.rollEchoes) {
+      echo.sprite.destroy();
+    }
+    this.rollEchoes = [];
+    for (const trap of this.traps) {
+      trap.sprite.destroy();
+      trap.warnRect?.destroy();
+    }
+    this.traps = [];
+    this.boonChosenThisRoom = false;
+    this.isAirPlunging = false;
+    this.airJumpsUsed = 0;
+    resetCombo(this.comboState);
     this.closeOverlay();
     this.shopHintText.setVisible(false);
 
@@ -1734,12 +1962,26 @@ export class SideGameScene extends Phaser.Scene {
       this.updateCoinDrops(0);
       for (const drop of this.coinDrops) drop.sprite.destroy();
       this.coinDrops = [];
+      updateBestRecord({
+        won: true,
+        kills: this.kills,
+        roomIndex: this.roomIndex,
+        elapsedSeconds: Math.round(this.runElapsedSeconds),
+      });
       this.marketCleanup = showNightMarket(this.outcome(true, ''), false, (seed, title) => {
         if (title) this.scene.start('TitleScene');
         else this.scene.restart({ seed: seed ?? newRandomSeed() });
       });
     } else if (this.roomIndex === 1 && this.curse === null) {
       this.openCurseMenu();
+    } else if (
+      !this.boonChosenThisRoom &&
+      (this.currentTemplate.type === 'entrance' ||
+        this.currentTemplate.type === 'combat' ||
+        this.currentTemplate.type === 'elite' ||
+        this.currentTemplate.type === 'chest')
+    ) {
+      this.openBoonMenu();
     }
     this.updateHud();
   }
@@ -1761,7 +2003,7 @@ export class SideGameScene extends Phaser.Scene {
     this.touchOverlay?.setShopAvailable(visible);
   }
 
-  private pauseForOverlay(kind: 'curse' | 'shop'): void {
+  private pauseForOverlay(kind: 'curse' | 'shop' | 'boon' | 'pause' | 'build'): void {
     this.activeOverlay = kind;
     this.jHeld = false;
     this.jHoldStartMs = 0;
@@ -1790,6 +2032,7 @@ export class SideGameScene extends Phaser.Scene {
       }
     }
   }
+
 
   private openCurseMenu(): void {
     if (this.activeOverlay !== null) {
@@ -1853,6 +2096,254 @@ export class SideGameScene extends Phaser.Scene {
     this.closeOverlay();
     playSound('levelUp');
     this.updateHud();
+    if (!this.boonChosenThisRoom) {
+      this.openBoonMenu();
+    }
+  }
+
+  private boonRollRng(): () => number {
+    let s = (this.runSeed ^ ((this.roomIndex + 1) * 0x9e3779b9) ^ (this.boonOrder.length * 0x85ebca6b)) >>> 0;
+    return () => {
+      s = (s + 0x6d2b79f5) | 0;
+      let t = Math.imul(s ^ (s >>> 15), 1 | s);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  private openBoonMenu(): void {
+    if (this.activeOverlay !== null || this.boonChosenThisRoom) {
+      return;
+    }
+    const hint = this.currentTemplate.rewardHint;
+    const preferredPath: BoonPath | undefined =
+      hint === 'sword' || hint === 'talisman' || hint === 'agility' || hint === 'survival' ? hint : undefined;
+    const choices = rollBoonChoices(this.boons, this.boonRollRng(), 3, preferredPath);
+    if (choices.length === 0) {
+      this.boonChosenThisRoom = true;
+      return;
+    }
+    this.boonChoicesPending = choices;
+    this.pauseForOverlay('boon');
+
+    const backdrop = this.add
+      .rectangle(ARENA_WIDTH / 2, ARENA_HEIGHT / 2, ARENA_WIDTH, ARENA_HEIGHT, 0x10182b)
+      .setDepth(27).setScrollFactor(0);
+    const panel = this.add
+      .rectangle(ARENA_WIDTH / 2, ARENA_HEIGHT / 2, 780, 340, 0x1b2a4a)
+      .setStrokeStyle(3, 0xe8b34b)
+      .setDepth(27).setScrollFactor(0);
+    const title = addPixelText(this, ARENA_WIDTH / 2, 132, '强化选择（三选一）', {
+      size: 24,
+      color: PALETTE.lanternYellow,
+      origin: 0.5,
+    }).setDepth(28).setScrollFactor(0);
+    const hintText = addPixelText(this, ARENA_WIDTH / 2, 412, '按 1/2/3 或点击选择强化（可叠加升级，选完开门）', {
+      size: 12,
+      color: PALETTE.silverBlue,
+      origin: 0.5,
+    }).setDepth(28).setScrollFactor(0);
+    this.overlayObjects.push(backdrop, panel, title, hintText);
+
+    choices.forEach((boonId, idx) => {
+      const def = BOON_DEFS[boonId];
+      const curLv = getBoonLevel(this.boons, boonId);
+      const nextLv = Math.min(MAX_BOON_LEVEL, curLv + 1);
+      const pathInfo = BOON_PATH_LABELS[def.path];
+      const cx = ARENA_WIDTH / 2 + (idx - 1) * 240;
+      const cy = 272;
+      const card = this.add
+        .rectangle(cx, cy, 222, 200, 0x2e2118)
+        .setStrokeStyle(2, def.borderHex)
+        .setDepth(28).setScrollFactor(0)
+        .setInteractive({ useHandCursor: true });
+      const pathTag = addPixelText(this, cx - 96, cy - 82, `[${pathInfo.tag}] ${pathInfo.name}`, {
+        size: 12, color: pathInfo.color, origin: [0, 0.5],
+      }).setDepth(29).setScrollFactor(0);
+      const lvTag = addPixelText(this, cx + 96, cy - 82, curLv === 0 ? '新' : `Lv${curLv}→${nextLv}`, {
+        size: 12, color: PALETTE.lanternYellow, origin: [1, 0.5],
+      }).setDepth(29).setScrollFactor(0);
+      const nameTxt = addPixelText(this, cx, cy - 42, `[${idx + 1}] ${def.name}`, {
+        size: 24, color: PALETTE.paperWhite, origin: 0.5,
+      }).setDepth(29).setScrollFactor(0);
+      const descTxt = addPixelText(this, cx, cy + 16, def.descByLevel[nextLv - 1], {
+        size: 12, color: PALETTE.candleLight, origin: 0.5, align: 1,
+      }).setDepth(29).setScrollFactor(0);
+      // 检查是否能触发进化
+      const previewEvos = Object.values(EVOLUTION_DEFS).filter(
+        (ev) => ev.requires.includes(boonId) && ev.requires.some((req) => req !== boonId && getBoonLevel(this.boons, req) > 0),
+      );
+      if (previewEvos.length > 0) {
+        const evoHint = addPixelText(this, cx, cy + 72, `进化：${previewEvos[0].name}`, {
+          size: 12, color: PALETTE.lanternYellow, origin: 0.5,
+        }).setDepth(29).setScrollFactor(0);
+        this.overlayObjects.push(evoHint);
+      }
+      card.on('pointerdown', () => this.selectBoon(boonId));
+      this.overlayObjects.push(card, pathTag, lvTag, nameTxt, descTxt);
+    });
+  }
+
+  private selectBoon(boonId: BoonId): void {
+    if (this.activeOverlay !== 'boon') {
+      return;
+    }
+    const { nextLevel, newlyUnlockedEvos } = addBoon(this.boons, boonId);
+    if (!this.boonOrder.includes(boonId)) {
+      this.boonOrder.push(boonId);
+    }
+    this.boonMods = computeBoonModifiers(this.boons);
+    this.boonChosenThisRoom = true;
+    this.boonChoicesPending = [];
+
+    if (boonId === 'surv_vitality') {
+      const bonus = vitalityBonusForLevel(nextLevel);
+      this.maxHp += bonus;
+      this.hp = this.maxHp;
+    }
+
+    this.closeOverlay();
+    playSound('levelUp');
+    if (newlyUnlockedEvos.length > 0) {
+      const evoName = EVOLUTION_DEFS[newlyUnlockedEvos[0]].name;
+      this.showRoomBanner(`进化觉醒：${evoName}！`, 2400);
+    }
+    this.updateHud();
+  }
+
+  private openBuildPanel(): void {
+    if (this.activeOverlay !== null) return;
+    this.pauseForOverlay('build');
+
+    const backdrop = this.add
+      .rectangle(ARENA_WIDTH / 2, ARENA_HEIGHT / 2, ARENA_WIDTH, ARENA_HEIGHT, 0x10182b)
+      .setDepth(27).setScrollFactor(0);
+    const panel = this.add
+      .rectangle(ARENA_WIDTH / 2, ARENA_HEIGHT / 2, 820, 420, 0x1b2a4a)
+      .setStrokeStyle(3, 0xc9973f)
+      .setDepth(27).setScrollFactor(0);
+    const title = addPixelText(this, ARENA_WIDTH / 2, 88, '本局构筑面板', {
+      size: 24, color: PALETTE.lanternYellow, origin: 0.5,
+    }).setDepth(28).setScrollFactor(0);
+    const closeHint = addPixelText(this, ARENA_WIDTH / 2, 456, '按 Tab / Esc 或点此处关闭', {
+      size: 12, color: PALETTE.silverBlue, origin: 0.5,
+    }).setDepth(28).setScrollFactor(0);
+    const closeBtn = this.add
+      .rectangle(ARENA_WIDTH / 2, 456, 240, 26, 0x2e2118)
+      .setStrokeStyle(1, 0xc9973f).setDepth(27).setScrollFactor(0)
+      .setInteractive({ useHandCursor: true });
+    closeBtn.on('pointerdown', () => this.closeOverlay());
+    this.overlayObjects.push(backdrop, panel, title, closeBtn, closeHint);
+
+    if (this.boonOrder.length === 0) {
+      const empty = addPixelText(this, ARENA_WIDTH / 2, 240, '暂未获得强化，清房后可三选一', {
+        size: 24, color: PALETTE.candleLight, origin: 0.5,
+      }).setDepth(28).setScrollFactor(0);
+      this.overlayObjects.push(empty);
+    } else {
+      const cols = 2;
+      this.boonOrder.slice(0, 8).forEach((id, idx) => {
+        const def = BOON_DEFS[id];
+        const lv = getBoonLevel(this.boons, id);
+        const col = idx % cols;
+        const row = Math.floor(idx / cols);
+        const x = 110 + col * 380;
+        const y = 136 + row * 56;
+        const card = this.add.rectangle(x + 175, y, 360, 48, 0x2e2118)
+          .setStrokeStyle(2, def.borderHex).setDepth(28).setScrollFactor(0);
+        const nameTxt = addPixelText(this, x + 8, y - 10, `[${BOON_PATH_LABELS[def.path].tag}] ${def.name} Lv${lv}/${MAX_BOON_LEVEL}`, {
+          size: 12, color: def.color, origin: [0, 0.5],
+        }).setDepth(29).setScrollFactor(0);
+        const descTxt = addPixelText(this, x + 8, y + 10, def.descByLevel[lv - 1], {
+          size: 12, color: PALETTE.candleLight, origin: [0, 0.5],
+        }).setDepth(29).setScrollFactor(0);
+        this.overlayObjects.push(card, nameTxt, descTxt);
+      });
+    }
+
+    const evos = getUnlockedEvolutions(this.boons);
+    const evoText = evos.length > 0
+      ? `已激活进化：${evos.map((e) => EVOLUTION_DEFS[e].name).join(' · ')}`
+      : '进化组合：长虹+三段=剑气外放 · 分光+破障=千符齐发 · 残影+缩地=双影疾行';
+    const evoLabel = addPixelText(this, ARENA_WIDTH / 2, 416, evoText, {
+      size: 12, color: evos.length > 0 ? PALETTE.lanternYellow : PALETTE.silverBlue, origin: 0.5,
+    }).setDepth(28).setScrollFactor(0);
+    this.overlayObjects.push(evoLabel);
+  }
+
+  private openPauseMenu(): void {
+    if (this.activeOverlay !== null) return;
+    this.pauseControlsOpen = false;
+    this.pauseForOverlay('pause');
+    this.buildPauseMenu();
+  }
+
+  private buildPauseMenu(): void {
+    for (const obj of this.overlayObjects) {
+      obj.destroy();
+    }
+    this.overlayObjects = [];
+
+    const backdrop = this.add
+      .rectangle(ARENA_WIDTH / 2, ARENA_HEIGHT / 2, ARENA_WIDTH, ARENA_HEIGHT, 0x10182b)
+      .setDepth(27).setScrollFactor(0);
+    const panel = this.add
+      .rectangle(ARENA_WIDTH / 2, ARENA_HEIGHT / 2, 520, 340, 0x1b2a4a)
+      .setStrokeStyle(3, 0xe8b34b)
+      .setDepth(27).setScrollFactor(0);
+    this.overlayObjects.push(backdrop, panel);
+
+    if (this.pauseControlsOpen) {
+      const title = addPixelText(this, ARENA_WIDTH / 2, 134, '操作说明', {
+        size: 24, color: PALETTE.lanternYellow, origin: 0.5,
+      }).setDepth(28).setScrollFactor(0);
+      const lines = [
+        'A/D 或方向键：左右移动   K/空格：跳跃（支持二段跳强化）',
+        'J 连按：地面三段连招   空中按 J：空中挥砍   空中 S+J：下劈',
+        '按住 J：蓄力重劈   Q：切换剑/符形态   Shift：翻滚（无敌）',
+        'L：疾攻穿敌   Tab：构筑面板   Esc/P：暂停菜单',
+      ];
+      this.overlayObjects.push(title);
+      lines.forEach((line, i) => {
+        const t = addPixelText(this, ARENA_WIDTH / 2, 190 + i * 32, line, {
+          size: 12, color: PALETTE.candleLight, origin: 0.5,
+        }).setDepth(28).setScrollFactor(0);
+        this.overlayObjects.push(t);
+      });
+      const backBtn = this.add.rectangle(ARENA_WIDTH / 2, 360, 180, 42, 0x2e2118)
+        .setStrokeStyle(2, 0xe8b34b).setDepth(28).setScrollFactor(0).setInteractive({ useHandCursor: true });
+      const backTxt = addPixelText(this, ARENA_WIDTH / 2, 360, '返回暂停', {
+        size: 24, color: PALETTE.paperWhite, origin: 0.5,
+      }).setDepth(29).setScrollFactor(0);
+      backBtn.on('pointerdown', () => {
+        this.pauseControlsOpen = false;
+        this.buildPauseMenu();
+      });
+      this.overlayObjects.push(backBtn, backTxt);
+      return;
+    }
+
+    const title = addPixelText(this, ARENA_WIDTH / 2, 136, '游戏暂停', {
+      size: 24, color: PALETTE.lanternYellow, origin: 0.5,
+    }).setDepth(28).setScrollFactor(0);
+    this.overlayObjects.push(title);
+
+    const buttons: { label: string; action: () => void }[] = [
+      { label: '继续游戏', action: () => this.closeOverlay() },
+      { label: '操作说明', action: () => { this.pauseControlsOpen = true; this.buildPauseMenu(); } },
+      { label: '重新开始', action: () => { this.closeOverlay(); this.scene.restart({ seed: newRandomSeed() }); } },
+      { label: '返回标题', action: () => { this.closeOverlay(); this.scene.start('TitleScene'); } },
+    ];
+    buttons.forEach((b, idx) => {
+      const y = 198 + idx * 48;
+      const rect = this.add.rectangle(ARENA_WIDTH / 2, y, 220, 38, 0x2e2118)
+        .setStrokeStyle(2, 0xc9973f).setDepth(28).setScrollFactor(0).setInteractive({ useHandCursor: true });
+      const txt = addPixelText(this, ARENA_WIDTH / 2, y, b.label, {
+        size: 24, color: PALETTE.paperWhite, origin: 0.5,
+      }).setDepth(29).setScrollFactor(0);
+      rect.on('pointerdown', b.action);
+      this.overlayObjects.push(rect, txt);
+    });
   }
 
   private openShopMenu(): void {
@@ -2014,11 +2505,11 @@ export class SideGameScene extends Phaser.Scene {
   }
 
   private chestCoinValue(base: number): number {
-    return base + (this.curse === 'treasure_gather' ? 3 : 0);
+    return Math.round((base + (this.curse === 'treasure_gather' ? 3 : 0)) * this.boonMods.coinMult);
   }
 
   private enemyCoinValue(base: number): number {
-    return base + (this.curse === 'treasure_gather' ? 1 : 0);
+    return Math.round((base + (this.curse === 'treasure_gather' ? 1 : 0)) * this.boonMods.coinMult);
   }
 
   private showDoors(): void {
@@ -2034,6 +2525,25 @@ export class SideGameScene extends Phaser.Scene {
       const labelText = addPixelText(this, labelX, y - 58, def.label, {
         size: 12, color: PALETTE.paperWhite, origin: 0.5,
       }).setDepth(10);
+      const targetTpl = getTemplateById(def.target);
+      const hintMap: Record<string, { text: string; color: string }> = {
+        sword: { text: '[剑] 剑道', color: PALETTE.vermilion },
+        talisman: { text: '[符] 符道', color: PALETTE.jadeGreen },
+        agility: { text: '[身] 身法', color: PALETTE.silverBlue },
+        survival: { text: '[命] 生财', color: PALETTE.lanternYellow },
+        treasure: { text: '[宝] 铜钱', color: PALETTE.lanternYellow },
+        shop: { text: '[商] 药铺', color: PALETTE.oldPaper },
+        boss: { text: '[坛] 首领', color: PALETTE.vermilion },
+      };
+      const preview = targetTpl?.rewardHint ? hintMap[targetTpl.rewardHint] : undefined;
+      if (preview) {
+        const badgeBg = this.add.rectangle(labelX, y - 74, 72, 16, 0x10182b)
+          .setStrokeStyle(2, 0xc9973f).setDepth(10);
+        const badgeTxt = addPixelText(this, labelX, y - 74, preview.text, {
+          size: 12, color: preview.color, origin: 0.5,
+        }).setDepth(11);
+        this.roomDecor.push(badgeBg, badgeTxt);
+      }
       this.roomDecor.push(this.add.image(def.x - 40, y - 28, 'wall_lantern').setDepth(8));
       return { choice, label: def.label, surfaceY: def.surfaceY, locked, seal, bg, img, labelText,
         bounds: new Phaser.Geom.Rectangle(def.x - 32, y - 48, 64, 96) };
@@ -2143,16 +2653,17 @@ export class SideGameScene extends Phaser.Scene {
       return;
     }
 
+    const chargeMs = SIDE_CHARGE_MS * this.boonMods.chargeTimeMult;
     // play-fix r1: 按下已出过轻击时, 松手只按蓄力判重击 (轻击不重复出);
     // 未出过轻击时走旧路 (缓冲期内松手、或冷却中按下后松手)。
     if (this.lightFiredThisHold) {
       this.lightFiredThisHold = false;
-      if (held >= SIDE_CHARGE_MS) {
+      if (held >= chargeMs) {
         this.performSwordStrike(true);
       }
       return;
     }
-    if (held >= SIDE_CHARGE_MS) {
+    if (held >= chargeMs) {
       this.performSwordStrike(true);
     } else if (this.swingCooldown <= 0) {
       this.performSwordStrike(false);
@@ -2160,16 +2671,86 @@ export class SideGameScene extends Phaser.Scene {
   }
 
   private performSwordStrike(isHeavy: boolean): void {
-    this.swingCooldown = SIDE_SWING_COOLDOWN;
-    this.swingVisualTimer = isHeavy ? 0.22 : 0.16;
-    this.swingHeavy = isHeavy;
-    this.swingVisualTotal = this.swingVisualTimer;
-    playSound('swing');
+    const pBody = this.player.body as Phaser.Physics.Arcade.Body;
+    const airborne = !pBody.blocked.down;
 
-    const width = isHeavy ? SIDE_HEAVY_WIDTH : SIDE_SWING_WIDTH;
-    const height = isHeavy ? SIDE_HEAVY_HEIGHT : SIDE_SWING_HEIGHT;
-    const damage = this.getSwordDamage(isHeavy);
-    const stunDuration = isHeavy ? 0.35 : 0.16;
+    // 空中按 S+J 或 下+J：下劈
+    if (!isHeavy && airborne && (this.keyS.isDown || this.keyArrowDown.isDown)) {
+      this.isAirPlunging = true;
+      this.swingCooldown = 0.25;
+      this.swingVisualTimer = 0.22;
+      this.swingHeavy = false;
+      this.swingVisualTotal = 0.22;
+      pBody.setVelocity(0, SIDE_AIR_PLUNGE_SPEED);
+      playSound('swing');
+      return;
+    }
+
+    let width: number;
+    let height: number;
+    let damage: number;
+    let stunDuration: number;
+    let hitstopMs: number;
+    let flipY = false;
+    let knockbackPx = 0;
+    let isCombo3 = false;
+    let sweepMs = 120;
+
+    if (isHeavy) {
+      this.swingCooldown = SIDE_SWING_COOLDOWN;
+      this.swingVisualTimer = 0.22;
+      this.swingHeavy = true;
+      this.swingVisualTotal = 0.22;
+      width = SIDE_HEAVY_WIDTH;
+      height = SIDE_HEAVY_HEIGHT;
+      damage = this.roundDmg(this.getSwordDamage(true) * this.boonMods.heavyDamageMult);
+      stunDuration = 0.35;
+      hitstopMs = SIDE_HEAVY_HITSTOP_MS;
+      sweepMs = 180;
+    } else if (airborne) {
+      this.swingCooldown = AIR_SLASH_SPEC.cooldown;
+      this.swingVisualTimer = 0.16;
+      this.swingHeavy = false;
+      this.swingVisualTotal = 0.16;
+      width = AIR_SLASH_SPEC.width;
+      height = AIR_SLASH_SPEC.height;
+      const baseLight = this.getSwordDamage(false);
+      damage = this.roundDmg(baseLight * this.boonMods.airAttackMult);
+      stunDuration = AIR_SLASH_SPEC.stunDuration;
+      hitstopMs = AIR_SLASH_SPEC.hitstopMs;
+      flipY = true;
+      if (this.boonMods.airHoverEnabled) {
+        pBody.setVelocityY(Math.min(pBody.velocity.y, -45));
+      }
+    } else {
+      const step = advanceCombo(this.comboState, performance.now());
+      const spec = getComboStrikeSpec(step, this.getSwordDamage(false));
+      this.swingCooldown = spec.cooldown;
+      this.swingVisualTimer = spec.visualDuration;
+      this.swingHeavy = step === 3;
+      this.swingVisualTotal = spec.visualDuration;
+      width = spec.width;
+      height = spec.height;
+      damage = step === 3 ? this.roundDmg(spec.damage * this.boonMods.combo3Mult) : spec.damage;
+      stunDuration = spec.stunDuration;
+      hitstopMs = spec.hitstopMs;
+      flipY = spec.flipVertical;
+      knockbackPx = spec.knockbackPx;
+      isCombo3 = step === 3;
+      sweepMs = spec.sweepMs;
+    }
+
+    width = Math.round(width * this.boonMods.slashRangeMult);
+    height = Math.round(height * (1 + (this.boonMods.slashRangeMult - 1) * 0.5));
+
+    let isCrit = false;
+    if (this.dashCritReady && this.boonMods.dashCritMult > 1) {
+      this.dashCritReady = false;
+      damage = this.roundDmg(damage * this.boonMods.dashCritMult);
+      isCrit = true;
+    }
+
+    playSound('swing');
 
     const hitCenterX = this.player.x + this.facing * (width * 0.52);
     const hitCenterY = this.player.y;
@@ -2180,16 +2761,21 @@ export class SideGameScene extends Phaser.Scene {
       height,
     );
 
-    const slashTex = isHeavy ? 'slash_arc_evolved' : 'slash_arc';
-    const slashStep2 = isHeavy ? 'slash_arc_evolved_step2' : 'slash_arc_step2';
-    const slashStep3 = isHeavy ? 'slash_arc_evolved_step3' : 'slash_arc_step3';
+    const useEvolvedTex = isHeavy || isCombo3 || isCrit;
+    const slashTex = useEvolvedTex ? 'slash_arc_evolved' : 'slash_arc';
+    const slashStep2 = useEvolvedTex ? 'slash_arc_evolved_step2' : 'slash_arc_step2';
+    const slashStep3 = useEvolvedTex ? 'slash_arc_evolved_step3' : 'slash_arc_step3';
     const slash = this.add
       .image(hitCenterX, hitCenterY, slashTex)
       .setFlipX(this.facing < 0)
+      .setFlipY(flipY)
       .setDisplaySize(width, height)
       .setDepth(12);
-    const sweepMs = isHeavy ? 180 : 120;
     this.animateSteppedSlash(slash, slashStep2, slashStep3, width, height, sweepMs);
+
+    if (this.boonMods.hasSwordWave && (isHeavy || isCombo3)) {
+      this.spawnSwordWave();
+    }
 
     let hitCount = 0;
     for (let i = this.enemies.length - 1; i >= 0; i -= 1) {
@@ -2198,15 +2784,20 @@ export class SideGameScene extends Phaser.Scene {
         hitCount += 1;
         const eBody = enemy.sprite.body as Phaser.Physics.Arcade.Body;
         const dir = eBody.center.x >= this.player.x ? 1 : -1;
-        this.damageEnemy(enemy, i, damage, dir, isHeavy, stunDuration);
+        this.damageEnemy(enemy, i, damage, dir, isHeavy || isCombo3 || isCrit, stunDuration, isCrit || isCombo3);
+        if (knockbackPx > 0 && !enemy.frozen && enemy.kind !== 'boss') {
+          eBody.setVelocityX(dir * knockbackPx);
+        }
       }
     }
+
+    this.hitTrapsInBox(hitbox);
 
     if (hitCount > 0) {
       playSound('hit');
       // Every sword hit stops the world briefly; heavy keeps its 90ms stop
       // and its shake. A new hit extends the stop instead of stacking one.
-      this.applyHitstop(isHeavy ? SIDE_HEAVY_HITSTOP_MS : SIDE_LIGHT_HITSTOP_MS);
+      this.applyHitstop(hitstopMs);
       if (isHeavy) {
         // Force: a lethal heavy hit already started the smaller kill shake
         // inside killEnemy, and Phaser drops a shake request while one is
@@ -2215,6 +2806,24 @@ export class SideGameScene extends Phaser.Scene {
         this.heavyShakesApplied += 1;
       }
     }
+  }
+
+
+  private spawnSwordWave(): void {
+    const dir = this.facing;
+    const sprite = this.add
+      .image(this.player.x + dir * 24, this.player.y, 'slash_arc_evolved')
+      .setFlipX(dir < 0)
+      .setDisplaySize(44, 52)
+      .setDepth(12);
+    this.swordWaves.push({
+      sprite,
+      dir,
+      vx: dir * EVO_SWORD_WAVE_SPEED,
+      rangeLeft: EVO_SWORD_WAVE_RANGE,
+      damage: this.roundDmg(EVO_SWORD_WAVE_DAMAGE * this.getGlobalDamageMult()),
+      hitIds: new Set<number>(),
+    });
   }
 
   private roundDmg(n: number): number {
@@ -2242,7 +2851,7 @@ export class SideGameScene extends Phaser.Scene {
   }
 
   private getSwitchAttackDamage(): number {
-    return this.roundDmg(SIDE_SWITCH_ATTACK_DAMAGE * this.getGlobalDamageMult());
+    return this.roundDmg((SIDE_SWITCH_ATTACK_DAMAGE + this.boonMods.switchBonusDamage) * this.getGlobalDamageMult());
   }
 
   private getDashDamage(): number {
@@ -2258,7 +2867,7 @@ export class SideGameScene extends Phaser.Scene {
       return;
     }
     this.form = this.form === 'sword' ? 'talisman' : 'sword';
-    this.switchCooldown = SIDE_SWITCH_COOLDOWN - this.levels.switch * 0.1;
+    this.switchCooldown = (SIDE_SWITCH_COOLDOWN - this.levels.switch * 0.1) * this.boonMods.switchCooldownMult;
     this.switchVisualTimer = SIDE_SWITCH_VISUAL_DURATION;
     // play-fix r1: 切过形态, 首房 Q 提示即完成使命。
     this.destroyQHint();
@@ -2347,19 +2956,29 @@ export class SideGameScene extends Phaser.Scene {
     const dir = this.facing;
     const startX = this.player.x + dir * 20;
     const startY = this.player.y - 2;
-    const sprite = this.add
-      .image(startX, startY, 'talisman_paper')
-      .setFlipX(dir < 0)
-      .setDisplaySize(32, 32)
-      .setDepth(12);
+    const count = this.boonMods.talismanSplitCount;
+    const pierce = this.boonMods.talismanPierceCount;
+    const dmg = this.getTalismanDamage();
 
-    this.talismanProjectiles.push({
-      sprite,
-      dir,
-      vx: dir * SIDE_TALISMAN_SPEED,
-      rangeLeft: SIDE_TALISMAN_RANGE,
-      damage: this.getTalismanDamage(),
-    });
+    for (let idx = 0; idx < count; idx += 1) {
+      const spread = count === 1 ? 0 : (idx - (count - 1) / 2) * 58;
+      const sprite = this.add
+        .image(startX, startY, 'talisman_paper')
+        .setFlipX(dir < 0)
+        .setDisplaySize(32, 32)
+        .setDepth(12);
+
+      this.talismanProjectiles.push({
+        sprite,
+        dir,
+        vx: dir * SIDE_TALISMAN_SPEED,
+        vy: spread,
+        rangeLeft: SIDE_TALISMAN_RANGE,
+        damage: dmg,
+        pierceLeft: pierce,
+        hitIds: new Set<number>(),
+      });
+    }
   }
 
   private updateTalismanProjectiles(dt: number): void {
@@ -2367,12 +2986,15 @@ export class SideGameScene extends Phaser.Scene {
       const proj = this.talismanProjectiles[i];
       const step = proj.vx * dt;
       proj.sprite.x += step;
+      proj.sprite.y += proj.vy * dt;
       proj.rangeLeft -= Math.abs(step);
 
       if (
         proj.rangeLeft <= 0 ||
         proj.sprite.x < SIDE_WALL_WIDTH ||
-        proj.sprite.x > this.currentTemplate.width - SIDE_WALL_WIDTH
+        proj.sprite.x > this.currentTemplate.width - SIDE_WALL_WIDTH ||
+        proj.sprite.y < HUD_HEIGHT ||
+        proj.sprite.y > ARENA_HEIGHT
       ) {
         proj.sprite.destroy();
         this.talismanProjectiles.splice(i, 1);
@@ -2385,22 +3007,247 @@ export class SideGameScene extends Phaser.Scene {
         20,
         16,
       );
-      let hit = false;
+      if (this.hitTrapsInBox(projBounds)) {
+        if (proj.pierceLeft <= 0) {
+          proj.sprite.destroy();
+          this.talismanProjectiles.splice(i, 1);
+          continue;
+        }
+        proj.pierceLeft -= 1;
+      }
+      let destroyed = false;
       for (let j = this.enemies.length - 1; j >= 0; j -= 1) {
         const enemy = this.enemies[j];
+        if (proj.hitIds.has(enemy.id)) continue;
         if (Phaser.Geom.Intersects.RectangleToRectangle(projBounds, this.bodyBounds(enemy.sprite))) {
-          hit = true;
+          proj.hitIds.add(enemy.id);
           this.spawnDashSparks(proj.sprite.x, proj.sprite.y);
           this.damageEnemy(enemy, j, proj.damage, proj.dir, false, 0.14);
           playSound('hit');
           this.applyHitstop(SIDE_LIGHT_HITSTOP_MS);
-          break;
+          if (this.boonMods.talismanLeechEvery > 0) {
+            this.talismanHitCounter += 1;
+            if (this.talismanHitCounter >= this.boonMods.talismanLeechEvery) {
+              this.talismanHitCounter = 0;
+              if (this.hp < this.maxHp) {
+                this.hp = Math.min(this.maxHp, this.hp + 1);
+                this.spawnFloatingNumber(this.player.x, this.player.y - 32, '+1', PALETTE.jadeGreen);
+              }
+            }
+          }
+          if (proj.pierceLeft <= 0) {
+            destroyed = true;
+            break;
+          }
+          proj.pierceLeft -= 1;
         }
       }
 
-      if (hit) {
+      if (destroyed) {
         proj.sprite.destroy();
         this.talismanProjectiles.splice(i, 1);
+      }
+    }
+
+    for (let i = this.swordWaves.length - 1; i >= 0; i -= 1) {
+      const wave = this.swordWaves[i];
+      const step = wave.vx * dt;
+      wave.sprite.x += step;
+      wave.rangeLeft -= Math.abs(step);
+      if (
+        wave.rangeLeft <= 0 ||
+        wave.sprite.x < SIDE_WALL_WIDTH ||
+        wave.sprite.x > this.currentTemplate.width - SIDE_WALL_WIDTH
+      ) {
+        wave.sprite.destroy();
+        this.swordWaves.splice(i, 1);
+        continue;
+      }
+      const wBounds = new Phaser.Geom.Rectangle(wave.sprite.x - 20, wave.sprite.y - 24, 40, 48);
+      this.hitTrapsInBox(wBounds);
+      for (let j = this.enemies.length - 1; j >= 0; j -= 1) {
+        const enemy = this.enemies[j];
+        if (wave.hitIds.has(enemy.id)) continue;
+        if (Phaser.Geom.Intersects.RectangleToRectangle(wBounds, this.bodyBounds(enemy.sprite))) {
+          wave.hitIds.add(enemy.id);
+          this.damageEnemy(enemy, j, wave.damage, wave.dir, false, 0.12, true);
+        }
+      }
+    }
+  }
+
+  private spawnTraps(template: RoomTemplate): void {
+    if (!template.traps) return;
+    for (const def of template.traps) {
+      const texKey =
+        def.kind === 'barrel' ? 'trap_barrel' : def.kind === 'lantern' ? 'trap_lantern' : 'trap_spikes';
+      const sprite = this.add.image(def.x, def.y, texKey).setDepth(6);
+      if (def.kind === 'spikes') {
+        sprite.setTint(0x2e4a73);
+      }
+      this.traps.push({
+        id: this.nextTrapId++,
+        kind: def.kind,
+        sprite,
+        x: def.x,
+        y: def.y,
+        active: true,
+        falling: false,
+        vy: 0,
+        triggered: false,
+        timerMs: 0,
+        spikeState: 'idle',
+      });
+    }
+  }
+
+  private hitTrapsInBox(box: Phaser.Geom.Rectangle): boolean {
+    let hitAny = false;
+    for (const trap of this.traps) {
+      if (!trap.active || trap.triggered || trap.kind === 'spikes') continue;
+      const tBox = new Phaser.Geom.Rectangle(trap.x - 20, trap.y - 20, 40, 40);
+      if (Phaser.Geom.Intersects.RectangleToRectangle(box, tBox)) {
+        hitAny = true;
+        this.triggerTrap(trap);
+      }
+    }
+    return hitAny;
+  }
+
+  private triggerTrap(trap: TrapUnit): void {
+    if (!trap.active || trap.triggered) return;
+    trap.triggered = true;
+    if (trap.kind === 'barrel') {
+      trap.active = false;
+      trap.sprite.destroy();
+      this.detonateBarrel(trap.x, trap.y);
+    } else if (trap.kind === 'lantern') {
+      trap.falling = true;
+      trap.vy = 0;
+    }
+  }
+
+  private detonateBarrel(x: number, y: number): void {
+    playSound('kill');
+    this.cameras.main.shake(120, 0.008, true);
+    this.spawnDeathBurst(x, y);
+    const blast = this.add.rectangle(x, y, TRAP_BARREL_RADIUS * 1.8, TRAP_BARREL_RADIUS * 1.8, 0xb03a2e).setDepth(13);
+    this.time.delayedCall(90, () => {
+      if (blast.active) blast.setFillStyle(0xe8b34b).setSize(TRAP_BARREL_RADIUS, TRAP_BARREL_RADIUS);
+    });
+    this.time.delayedCall(180, () => {
+      if (blast.active) blast.destroy();
+    });
+    for (let i = this.enemies.length - 1; i >= 0; i -= 1) {
+      const enemy = this.enemies[i];
+      if (Math.hypot(enemy.sprite.x - x, enemy.sprite.y - y) <= TRAP_BARREL_RADIUS) {
+        const dir = enemy.sprite.x >= x ? 1 : -1;
+        this.damageEnemy(enemy, i, TRAP_BARREL_DAMAGE, dir, true, 0.3, true);
+      }
+    }
+    // 连锁引爆附近油桶
+    for (const other of this.traps) {
+      if (other.active && !other.triggered && other.kind === 'barrel') {
+        if (Math.hypot(other.x - x, other.y - y) <= TRAP_BARREL_RADIUS) {
+          this.time.delayedCall(90, () => this.triggerTrap(other));
+        }
+      }
+    }
+  }
+
+  private updateTraps(dt: number): void {
+    const dtMs = dt * 1000;
+    for (const trap of this.traps) {
+      if (!trap.active) continue;
+      if (trap.kind === 'lantern' && trap.falling) {
+        trap.vy = Math.min(TRAP_LANTERN_FALL_SPEED, trap.vy + 1400 * dt);
+        trap.y += trap.vy * dt;
+        trap.sprite.setPosition(trap.x, trap.y);
+        const lBox = new Phaser.Geom.Rectangle(
+          trap.x - TRAP_LANTERN_WIDTH / 2,
+          trap.y - 20,
+          TRAP_LANTERN_WIDTH,
+          40,
+        );
+        for (let i = this.enemies.length - 1; i >= 0; i -= 1) {
+          const enemy = this.enemies[i];
+          if (Phaser.Geom.Intersects.RectangleToRectangle(lBox, this.bodyBounds(enemy.sprite))) {
+            const dir = enemy.sprite.x >= trap.x ? 1 : -1;
+            this.damageEnemy(enemy, i, TRAP_LANTERN_DAMAGE, dir, true, 0.35, true);
+          }
+        }
+        if (trap.y >= SIDE_GROUND_Y - 16) {
+          trap.active = false;
+          trap.sprite.destroy();
+          this.spawnDeathBurst(trap.x, SIDE_GROUND_Y - 16);
+          playSound('hit');
+        }
+      } else if (trap.kind === 'spikes') {
+        trap.timerMs = (trap.timerMs + dtMs) % TRAP_SPIKE_CYCLE_MS;
+        const idleEnd = TRAP_SPIKE_CYCLE_MS - TRAP_SPIKE_WARN_MS - TRAP_SPIKE_ACTIVE_MS;
+        if (trap.timerMs < idleEnd) {
+          if (trap.spikeState !== 'idle') {
+            trap.spikeState = 'idle';
+            trap.sprite.setTint(0x2e4a73);
+          }
+        } else if (trap.timerMs < idleEnd + TRAP_SPIKE_WARN_MS) {
+          if (trap.spikeState !== 'warn') {
+            trap.spikeState = 'warn';
+            trap.sprite.setTint(0xe8b34b);
+          }
+        } else {
+          if (trap.spikeState !== 'active') {
+            trap.spikeState = 'active';
+            trap.sprite.setTint(0xb03a2e);
+          }
+          const sBox = new Phaser.Geom.Rectangle(trap.x - 24, trap.y - 16, 48, 24);
+          for (let i = this.enemies.length - 1; i >= 0; i -= 1) {
+            const enemy = this.enemies[i];
+            if (enemy.stunTimer <= 0 && Phaser.Geom.Intersects.RectangleToRectangle(sBox, this.bodyBounds(enemy.sprite))) {
+              this.damageEnemy(enemy, i, TRAP_SPIKE_DAMAGE, 1, false, 0.25);
+            }
+          }
+          if (
+            !this.rollActiveThisFrame &&
+            this.playerHurtIframeTimer <= 0 &&
+            this.playerFlashTimer <= 0 &&
+            Phaser.Geom.Intersects.RectangleToRectangle(sBox, this.bodyBounds(this.player))
+          ) {
+            this.applyPlayerDamage(1, '踩中地刺');
+          }
+        }
+      }
+    }
+  }
+
+  private spawnRollEcho(x: number, y: number, damage: number): void {
+    if (damage <= 0) return;
+    const sprite = this.add.image(x, y, 'player_roll_1')
+      .setFlipX(this.facing < 0).setTint(0x8fa8c8).setDepth(7);
+    this.rollEchoes.push({ x, y, timer: 0.35, sprite, hitIds: new Set<number>(), damage });
+  }
+
+  private updateRollEchoes(dt: number): void {
+    for (let i = this.rollEchoes.length - 1; i >= 0; i -= 1) {
+      const echo = this.rollEchoes[i];
+      echo.timer -= dt;
+      if (echo.timer <= 0) {
+        echo.sprite.destroy();
+        this.rollEchoes.splice(i, 1);
+        continue;
+      }
+      if (echo.timer <= 0.18) {
+        echo.sprite.setTint(0xe8b34b);
+      }
+      const box = new Phaser.Geom.Rectangle(echo.x - 26, echo.y - 26, 52, 52);
+      for (let j = this.enemies.length - 1; j >= 0; j -= 1) {
+        const enemy = this.enemies[j];
+        if (echo.hitIds.has(enemy.id)) continue;
+        if (Phaser.Geom.Intersects.RectangleToRectangle(box, this.bodyBounds(enemy.sprite))) {
+          echo.hitIds.add(enemy.id);
+          const dir = enemy.sprite.x >= echo.x ? 1 : -1;
+          this.damageEnemy(enemy, j, echo.damage, dir, false, 0.14);
+        }
       }
     }
   }
@@ -2433,6 +3280,7 @@ export class SideGameScene extends Phaser.Scene {
     dirX: number,
     isHeavy: boolean,
     stunDuration: number,
+    isCrit = false,
   ): void {
     enemy.hp -= damage;
     enemy.stunTimer = stunDuration * enemy.stunScale;
@@ -2447,7 +3295,7 @@ export class SideGameScene extends Phaser.Scene {
     enemy.knockX = kb.x;
     enemy.knockY = kb.y;
 
-    this.spawnDamageNumber(enemy, damage);
+    this.spawnDamageNumber(enemy, damage, isCrit);
 
     if (enemy.hp <= 0) {
       this.killEnemy(enemy, index);
@@ -2458,6 +3306,7 @@ export class SideGameScene extends Phaser.Scene {
     const body = enemy.sprite.body as Phaser.Physics.Arcade.Body;
     const ex = body.center.x;
     const ey = Math.min(body.center.y, SIDE_GROUND_Y - 18);
+    const affix = enemy.affix;
     const dropCount = this.enemyCoinValue(enemy.coinDrops);
     if (enemy.kind === 'boss') {
       (this.player.body as Phaser.Physics.Arcade.Body).setBoundsRectangle();
@@ -2478,6 +3327,9 @@ export class SideGameScene extends Phaser.Scene {
     playSound('kill');
     this.cameras.main.shake(SIDE_KILL_SHAKE_MS, SIDE_KILL_SHAKE_INTENSITY);
     this.spawnDeathBurst(ex, ey);
+    if (affix === 'explosive') {
+      this.triggerExplosiveAffix(ex, ey);
+    }
     for (let i = 0; i < dropCount; i += 1) {
       const offsetX = dropCount > 1 ? (i - (dropCount - 1) / 2) * 14 : 0;
       this.spawnCoinDrop(ex + offsetX, ey, 'coin');
@@ -2485,11 +3337,40 @@ export class SideGameScene extends Phaser.Scene {
     if (enemy.kind === 'elite') {
       this.spawnCoinDrop(ex - 10, ey, 'oil', ELITE_LAMP_OIL_DROP);
     }
+    if (this.boonMods.killHealChance > 0 && Math.random() < this.boonMods.killHealChance) {
+      this.spawnCoinDrop(ex + 12, ey, 'heal', this.boonMods.killHealAmount);
+    }
 
     if (this.enemies.length === 0 && !this.roomCleared) {
       this.markRoomCleared();
     }
     this.updateHud();
+  }
+
+  private triggerExplosiveAffix(x: number, y: number): void {
+    this.spawnDeathBurst(x, y);
+    const ring = this.add.rectangle(x, y, AFFIX_EXPLOSIVE_RADIUS * 2, AFFIX_EXPLOSIVE_RADIUS * 2, 0xb03a2e)
+      .setDepth(13);
+    this.time.delayedCall(90, () => {
+      if (ring.active) ring.setFillStyle(0xe8b34b).setSize(AFFIX_EXPLOSIVE_RADIUS, AFFIX_EXPLOSIVE_RADIUS);
+    });
+    this.time.delayedCall(180, () => {
+      if (ring.active) ring.destroy();
+    });
+    for (let i = this.enemies.length - 1; i >= 0; i -= 1) {
+      const other = this.enemies[i];
+      if (Math.hypot(other.sprite.x - x, other.sprite.y - y) <= AFFIX_EXPLOSIVE_RADIUS) {
+        const dir = other.sprite.x >= x ? 1 : -1;
+        this.damageEnemy(other, i, AFFIX_EXPLOSIVE_ENEMY_DAMAGE, dir, true, 0.2, true);
+      }
+    }
+    if (
+      !this.rollActiveThisFrame &&
+      this.playerHurtIframeTimer <= 0 &&
+      Math.hypot(this.player.x - x, this.player.y - y) <= AFFIX_EXPLOSIVE_RADIUS
+    ) {
+      this.applyPlayerDamage(AFFIX_EXPLOSIVE_DAMAGE, '被爆裂心魔炸伤');
+    }
   }
 
   private spawnDeathBurst(x: number, y: number): void {
@@ -2533,6 +3414,8 @@ export class SideGameScene extends Phaser.Scene {
       .setDepth(7);
     if (kind === 'oil') {
       coin.setTint(0xe8b34b);
+    } else if (kind === 'heal') {
+      coin.setTint(0x4e7a5a);
     }
     this.coinDrops.push({
       sprite: coin,
@@ -2580,7 +3463,7 @@ export class SideGameScene extends Phaser.Scene {
    * merge window add into the existing number instead of stacking labels.
    * At most SIDE_MAX_DAMAGE_NUMBERS are on screen; the oldest is dropped.
    */
-  private spawnDamageNumber(enemy: EnemyUnit, damage: number): void {
+  private spawnDamageNumber(enemy: EnemyUnit, damage: number, isCrit = false): void {
     this.damageNumbersShown += 1;
     const body = enemy.sprite.body as Phaser.Physics.Arcade.Body;
     const x = body.center.x;
@@ -2627,9 +3510,10 @@ export class SideGameScene extends Phaser.Scene {
       }
     }
 
-    const label = addPixelText(this, x, y, `-${formatSideDamageNumber(damage)}`, {
+    const startColor = isCrit ? PALETTE.vermilion : damage >= 10 ? PALETTE.lanternYellow : PALETTE.paperWhite;
+    const label = addPixelText(this, x, y, `${isCrit ? '暴' : ''}-${formatSideDamageNumber(damage)}`, {
       size: 12,
-      color: PALETTE.lanternYellow,
+      color: startColor,
       origin: 0.5,
     }).setDepth(18);
     const entry: DamageNumberEntry = {
@@ -2689,6 +3573,9 @@ export class SideGameScene extends Phaser.Scene {
         const body = enemy.sprite.body as Phaser.Physics.Arcade.Body;
         enemy.shadow.setPosition(enemy.sprite.x, body.bottom).setVisible(body.blocked.down || body.touching.down);
       }
+      if (enemy.affixTag) {
+        enemy.affixTag.setPosition(enemy.sprite.x, enemy.sprite.y - 34);
+      }
       if (enemy.knockX !== 0 || enemy.knockY !== 0) {
         enemy.sprite.x += enemy.knockX;
         enemy.sprite.y += enemy.knockY;
@@ -2720,8 +3607,43 @@ export class SideGameScene extends Phaser.Scene {
     return this.roomIndex === 1 ? '杂货巷' : roomName(this.currentTemplate);
   }
 
+  private lastBoonHudSig = '';
+
+  private refreshBoonHudBar(): void {
+    const sig = this.boonOrder.map((id) => `${id}:${getBoonLevel(this.boons, id)}`).join(',');
+    if (sig === this.lastBoonHudSig) return;
+    this.lastBoonHudSig = sig;
+    for (const item of this.boonHudItems) {
+      item.destroy();
+    }
+    this.boonHudItems = [];
+    if (this.boonOrder.length === 0) {
+      const emptyTxt = addPixelText(this, 18, 32, '构筑 [Tab]', {
+        size: 12, color: PALETTE.silverBlue, origin: [0, 0.5],
+      }).setDepth(22).setScrollFactor(0);
+      this.boonHudItems.push(emptyTxt);
+      return;
+    }
+    const visible = this.boonOrder.slice(0, 6);
+    visible.forEach((id, idx) => {
+      const def = BOON_DEFS[id];
+      const lv = getBoonLevel(this.boons, id);
+      const bx = 18 + idx * 24;
+      const box = this.add.rectangle(bx, 32, 20, 12, 0x10182b)
+        .setOrigin(0, 0.5).setStrokeStyle(2, def.borderHex).setDepth(22).setScrollFactor(0);
+      const tag = addPixelText(this, bx + 2, 32, `${def.shortTag}${lv}`, {
+        size: 12, color: def.color, origin: [0, 0.5],
+      }).setDepth(23).setScrollFactor(0);
+      this.boonHudItems.push(box, tag);
+    });
+  }
+
   private updateHud(): void {
-    this.hpText.setText(`生命：${this.hp}/${this.maxHp}`);
+    const hpRatio = this.maxHp > 0 ? Math.max(0, Math.min(1, this.hp / this.maxHp)) : 0;
+    this.hpBarFill.setSize(Math.max(0, Math.round(92 * hpRatio)), 8);
+    this.hpBarFill.setFillStyle(hpRatio <= 0.3 ? 0xb03a2e : hpRatio <= 0.6 ? 0xe8b34b : 0x4e7a5a);
+    this.hpText.setText(`${this.hp}/${this.maxHp}`);
+    this.refreshBoonHudBar();
     this.enemiesText.setText(`心魔：${this.enemies.length}`);
     if (this.chain) {
       this.roomText.setText(`${this.locationName()} ${this.roomIndex + 1}/6`);
@@ -2734,6 +3656,7 @@ export class SideGameScene extends Phaser.Scene {
     this.dashHudText.setText(
       this.dashCooldown <= 0 ? '疾攻 可用' : `疾攻 ${this.dashCooldown.toFixed(1)}s`,
     );
+    this.formBadgeBg.setFillStyle(this.form === 'sword' ? 0xc9973f : 0x4e7a5a);
     this.formHudText
       .setText(`形态：${this.form === 'sword' ? '剑' : '符'} [Q]`)
       .setTint(this.form === 'sword' ? 0xfbf6e9 : 0x4e7a5a);
@@ -2774,6 +3697,10 @@ export class SideGameScene extends Phaser.Scene {
       branch: this.chain.slots[2].chosen,
       segment: 1 + this.currentTemplate.segments.filter((x) => this.furthestX >= x).length,
       kills: this.kills, coins: this.coins, oil: this.lampOil, core: this.demonCore,
+      elapsedSeconds: Math.round(this.runElapsedSeconds),
+      roomIndex: this.roomIndex,
+      boons: this.boonOrder.map((id) => ({ name: BOON_DEFS[id].name, level: getBoonLevel(this.boons, id) })),
+      evolutions: getUnlockedEvolutions(this.boons).map((id) => EVOLUTION_DEFS[id].name),
     };
   }
 
@@ -2781,6 +3708,12 @@ export class SideGameScene extends Phaser.Scene {
     if (this.gameOverTriggered || this.stageCleared) return;
     this.gameOverTriggered = true;
     this.setTouchOverlayEnabled(false);
+    updateBestRecord({
+      won: false,
+      kills: this.kills,
+      roomIndex: this.roomIndex,
+      elapsedSeconds: Math.round(this.runElapsedSeconds),
+    });
     this.scene.start('GameOverScene', { result: this.outcome(false, cause) });
   }
 
@@ -2794,6 +3727,8 @@ export class SideGameScene extends Phaser.Scene {
     if (this.doorUsed) return; // POST_UPDATE starts the fade before the next physics step.
 
     const dt = Math.min(deltaMs / 1000, 0.05);
+    this.runElapsedSeconds += dt;
+    this.playerHurtIframeTimer = Math.max(0, this.playerHurtIframeTimer - dt);
     this.swingCooldown = Math.max(0, this.swingCooldown - dt);
     this.swingVisualTimer = Math.max(0, this.swingVisualTimer - dt);
     this.switchCooldown = Math.max(0, this.switchCooldown - dt);
@@ -2901,7 +3836,10 @@ export class SideGameScene extends Phaser.Scene {
       }
       this.rollDir = this.facing;
       this.rollTimer = SIDE_ROLL_DURATION;
-      this.rollCooldown = SIDE_ROLL_COOLDOWN - this.levels.roll * 0.25;
+      this.rollCooldown = (SIDE_ROLL_COOLDOWN - this.levels.roll * 0.25) * this.boonMods.rollCooldownMult;
+      if (this.boonMods.rollEchoDamage > 0) {
+        this.spawnRollEcho(this.player.x, this.player.y, this.boonMods.rollEchoDamage);
+      }
       this.cancelSquash();
     }
 
@@ -2921,8 +3859,14 @@ export class SideGameScene extends Phaser.Scene {
       }
       this.dashDir = this.facing;
       this.dashTimer = SIDE_DASH_DURATION;
-      this.dashCooldown = SIDE_DASH_COOLDOWN;
+      this.dashCooldown = SIDE_DASH_COOLDOWN * this.boonMods.dashCooldownMult;
       this.dashHitIds.clear();
+      if (this.boonMods.dashCritMult > 1) {
+        this.dashCritReady = true;
+      }
+      if (this.boonMods.hasShadowStep && this.boonMods.rollEchoDamage > 0) {
+        this.spawnRollEcho(this.player.x, this.player.y, this.boonMods.rollEchoDamage);
+      }
       body.setAllowGravity(false);
       this.cancelSquash();
       playSound('swing');
@@ -2967,6 +3911,7 @@ export class SideGameScene extends Phaser.Scene {
       // 下+跳: 脚下确为单向平台时穿下 (地面上按跳仍正常起跳)。
       if (body.blocked.down) {
         this.lastGroundedMs = this.time.now;
+        this.airJumpsUsed = 0;
       }
       if (this.jumpBufferUntilMs > 0) {
         const grounded = body.blocked.down;
@@ -2985,6 +3930,21 @@ export class SideGameScene extends Phaser.Scene {
             this.spawnDust(this.player.x, this.player.y + 20, 3);
             this.startSquash('crouch');
           }
+        } else if (this.airJumpsUsed < this.boonMods.extraAirJumps) {
+          this.jumpBufferUntilMs = 0;
+          this.airJumpsUsed += 1;
+          body.setVelocityY(SIDE_JUMP_VELOCITY * 0.92);
+          this.spawnDust(this.player.x, this.player.y + 20, 4);
+          this.startSquash('crouch');
+          if (this.boonMods.airJumpShockDamage > 0) {
+            const jBox = new Phaser.Geom.Rectangle(this.player.x - 42, this.player.y - 24, 84, 56);
+            for (let i = this.enemies.length - 1; i >= 0; i -= 1) {
+              const enemy = this.enemies[i];
+              if (Phaser.Geom.Intersects.RectangleToRectangle(jBox, this.bodyBounds(enemy.sprite))) {
+                this.damageEnemy(enemy, i, this.boonMods.airJumpShockDamage, this.facing, false, 0.14);
+              }
+            }
+          }
         }
       }
     }
@@ -2996,6 +3956,10 @@ export class SideGameScene extends Phaser.Scene {
     const groundedNow = body.blocked.down;
     if (this.wasAirborne && groundedNow) {
       this.spawnDust(this.player.x, this.player.y + 20, 4);
+      if (this.isAirPlunging) {
+        this.isAirPlunging = false;
+        this.triggerAirPlungeImpact();
+      }
       if (this.rollTimer <= 0 && this.dashTimer <= 0) {
         this.startSquash('land');
       }
@@ -3071,7 +4035,7 @@ export class SideGameScene extends Phaser.Scene {
         this.releaseSwordAttack();
       } else {
         const heldMs = performance.now() - this.jHoldStartMs;
-        const ratio = Math.min(1, heldMs / SIDE_CHARGE_MS);
+        const ratio = Math.min(1, heldMs / (SIDE_CHARGE_MS * this.boonMods.chargeTimeMult));
         const barY = this.player.y - 38;
         this.chargeBg.setPosition(this.player.x, barY).setVisible(true);
         this.chargeFill
@@ -3091,6 +4055,8 @@ export class SideGameScene extends Phaser.Scene {
     this.updateDamageNumbers(dt);
     this.updatePlayerTexture(moveInput !== 0 && body.blocked.down, dt);
     this.updateTalismanProjectiles(dt);
+    this.updateTraps(dt);
+    this.updateRollEchoes(dt);
     if (this.stageCleared) return;
     this.stepGround(body);
     this.updateEnemies(dt);
@@ -3111,6 +4077,7 @@ export class SideGameScene extends Phaser.Scene {
     // (updateEnemies) keeps body bounds; the render shift is applied on
     // PRE_RENDER, after this check, so getBounds() here is always unshifted.
     const pBounds = this.player.getBounds();
+    this.hitTrapsInBox(pBounds);
     let hitAny = false;
     for (let i = this.enemies.length - 1; i >= 0; i -= 1) {
       const enemy = this.enemies[i];
@@ -3127,6 +4094,46 @@ export class SideGameScene extends Phaser.Scene {
     }
     if (hitAny) {
       playSound('hit');
+    }
+  }
+
+  private triggerAirPlungeImpact(): void {
+    const width = Math.round(AIR_PLUNGE_SPEC.width * this.boonMods.slashRangeMult);
+    const height = AIR_PLUNGE_SPEC.height;
+    const damage = this.roundDmg(
+      (AIR_PLUNGE_SPEC.damage + this.levels.light + this.swordDamageBonus) *
+        this.boonMods.airAttackMult *
+        this.getGlobalDamageMult(),
+    );
+    const box = new Phaser.Geom.Rectangle(
+      this.player.x - width / 2,
+      this.player.y - height / 2 + 12,
+      width,
+      height,
+    );
+    this.cameras.main.shake(90, 0.007, true);
+    this.spawnDust(this.player.x - 24, this.player.y + 20, 4);
+    this.spawnDust(this.player.x + 24, this.player.y + 20, 4);
+    const shock = this.add.rectangle(this.player.x, this.player.y + 18, width, 10, 0xe8b34b).setDepth(12);
+    this.time.delayedCall(70, () => {
+      if (shock.active) shock.setFillStyle(0xd9a066).setSize(width, 6);
+    });
+    this.time.delayedCall(140, () => {
+      if (shock.active) shock.destroy();
+    });
+    let hitCount = 0;
+    for (let i = this.enemies.length - 1; i >= 0; i -= 1) {
+      const enemy = this.enemies[i];
+      if (Phaser.Geom.Intersects.RectangleToRectangle(box, this.bodyBounds(enemy.sprite))) {
+        hitCount += 1;
+        const dir = enemy.sprite.x >= this.player.x ? 1 : -1;
+        this.damageEnemy(enemy, i, damage, dir, true, AIR_PLUNGE_SPEC.stunDuration, true);
+      }
+    }
+    this.hitTrapsInBox(box);
+    if (hitCount > 0) {
+      playSound('hit');
+      this.applyHitstop(AIR_PLUNGE_SPEC.hitstopMs);
     }
   }
 
@@ -3413,6 +4420,10 @@ export class SideGameScene extends Phaser.Scene {
         }
         this.applyPlayerDamage(this.getEnemyContactDamage(enemy.contactDamage),
           `${ENEMY_NAMES[enemy.kind]}·${enemy.lungeTimer > 0 ? '冲撞' : '接触'}`);
+        if (enemy.affix === 'vampiric' && enemy.hp > 0 && enemy.hp < enemy.maxHp) {
+          enemy.hp = Math.min(enemy.maxHp, enemy.hp + AFFIX_VAMPIRIC_HEAL);
+          this.spawnFloatingNumber(enemy.sprite.x, enemy.sprite.y - 28, `+${AFFIX_VAMPIRIC_HEAL}`, PALETTE.jadeGreen);
+        }
         if (this.gameOverTriggered) {
           return;
         }
@@ -3533,6 +4544,7 @@ export class SideGameScene extends Phaser.Scene {
       }
     }
   }
+
 
   private updateEnemyAi(
     enemy: EnemyUnit,
@@ -3791,6 +4803,7 @@ export class SideGameScene extends Phaser.Scene {
     }
   }
 
+
   private spawnContactAttackSpark(x: number, y: number): void {
     for (let i = 0; i < 4; i += 1) {
       const angle = (Math.PI * 2 * i) / 4 + Math.PI / 4;
@@ -3814,9 +4827,12 @@ export class SideGameScene extends Phaser.Scene {
   }
 
   private applyPlayerDamage(amount: number, cause: string): void {
-    if (this.stageCleared || this.gameOverTriggered) return;
+    if (this.stageCleared || this.gameOverTriggered || this.playerHurtIframeTimer > 0) return;
     this.hp = Math.max(0, this.hp - amount);
     this.playerFlashTimer = 0.14;
+    if (this.boonMods.hurtIframeBonus > 0) {
+      this.playerHurtIframeTimer = this.boonMods.hurtIframeBonus;
+    }
     this.screenFlashTween?.stop();
     this.screenFlash.setStrokeStyle(6, 0xb03a2e).setVisible(true);
     let flashStep = 0;
@@ -3875,12 +4891,19 @@ export class SideGameScene extends Phaser.Scene {
         this.coinDrops.splice(i, 1);
         if (drop.kind === 'coin') {
           this.coins += drop.value;
-        } else {
+        } else if (drop.kind === 'oil') {
           this.lampOil += drop.value;
+        } else if (drop.kind === 'heal') {
+          const healed = Math.min(drop.value, this.maxHp - this.hp);
+          this.hp = Math.min(this.maxHp, this.hp + drop.value);
+          if (healed > 0) {
+            this.spawnFloatingNumber(this.player.x, this.player.y - 32, `+${healed}`, PALETTE.jadeGreen);
+          }
         }
       }
     }
   }
+
 
   private startSquash(phase: 'crouch' | 'land'): void {
     if (this.rollTimer > 0 || this.dashTimer > 0) {
@@ -4080,4 +5103,5 @@ export class SideGameScene extends Phaser.Scene {
       }
     }
   }
+
 }
