@@ -1,4 +1,4 @@
-import { PIXEL_FONT_DATA } from './pixelFont.ts';
+import { renderPixelTextToElement } from './pixelFont.ts';
 import {
   buyLamp, canBuyLamp, emptyMarket, LAMPS, LAMP_IDS, loadMarket,
   NIGHT_MARKET_KEY, settle, transactMarket, type MarketSave, type Outcome, type Settlement,
@@ -25,13 +25,22 @@ export function showNightMarket(
     const node = document.createElement(tag);
     node.textContent = label;
     parent.append(node);
-    if (tag === 'h1' || tag === 'h2') drawHeading(node, label, tag === 'h1' ? 2 : 1);
+    if (label) {
+      const scale = tag === 'h1' ? 2 : 1;
+      const color = tag === 'h1' ? '#e8b34b' : '#fbf6e9';
+      renderPixelTextToElement(node, label, { scale, color, srClassName: 'night-market-sr' });
+    }
     return node;
   };
   const button = (parent: HTMLElement, label: string, action: () => void): HTMLButtonElement => {
     const node = document.createElement('button');
     node.type = 'button';
     node.textContent = label;
+    renderPixelTextToElement(node, label, {
+      scale: 1,
+      color: '#fbf6e9',
+      srClassName: 'night-market-sr',
+    });
     node.addEventListener('click', action);
     parent.append(node);
     return node;
@@ -104,6 +113,13 @@ export function showNightMarket(
         });
         purchase.dataset.action = lamp;
         purchase.disabled = Boolean(reason || stale || message);
+        if (purchase.disabled) {
+          renderPixelTextToElement(purchase, `${reason || '点灯'}${price}`, {
+            scale: 1,
+            color: '#8fa8c8',
+            srClassName: 'night-market-sr',
+          });
+        }
       }
     } else {
       if (!result.won) text(panel, 'p', `${result.room}　${result.cause}`);
@@ -129,6 +145,13 @@ export function showNightMarket(
       });
       open.dataset.action = 'market';
       open.disabled = current?.page !== 'result' || stale || Boolean(message);
+      if (open.disabled) {
+        renderPixelTextToElement(open, '进夜市', {
+          scale: 1,
+          color: '#8fa8c8',
+          srClassName: 'night-market-sr',
+        });
+      }
     }
     if (message && !stale && retryWrite) button(actions, '重试保存', retryWrite);
     const retry = button(actions, '同种子重开 [R]', () => leave(true));
@@ -172,31 +195,4 @@ export function showNightMarket(
     window.removeEventListener('keydown', onKey, true);
     window.removeEventListener('storage', onStorage);
   };
-}
-
-function drawHeading(node: HTMLElement, label: string, scale: number): void {
-  const glyphs = Array.from(label, (char) => PIXEL_FONT_DATA.glyphs[char]);
-  if (glyphs.some((glyph) => !glyph)) return;
-  const canvas = document.createElement('canvas');
-  canvas.width = glyphs.reduce((width, glyph) => width + glyph.advance, 0);
-  canvas.height = PIXEL_FONT_DATA.size;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-  ctx.fillStyle = scale === 2 ? '#e8b34b' : '#fbf6e9';
-  let x = 0;
-  for (const glyph of glyphs) {
-    glyph.rows.forEach((row, y) => {
-      for (let i = 0; i < row.length; i += 1) {
-        if (row[i] === '1') ctx.fillRect(x + i + glyph.xoffset, y + glyph.yoffset, 1, 1);
-      }
-    });
-    x += glyph.advance;
-  }
-  canvas.style.width = `${canvas.width * scale}px`;
-  canvas.style.height = `${canvas.height * scale}px`;
-  canvas.setAttribute('aria-hidden', 'true');
-  const accessible = document.createElement('span');
-  accessible.className = 'night-market-sr';
-  accessible.textContent = label;
-  node.replaceChildren(accessible, canvas);
 }

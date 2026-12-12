@@ -51,4 +51,33 @@ describe('pixel font coverage for S2 labels', () => {
     }
     expect([...missing]).toEqual([]);
   });
+
+  it('every character used in DOM panels and touch buttons exists', () => {
+    const domStrings = [
+      '夜巷通关',
+      '倒在夜巷',
+      '夜市',
+      '夜巷结算',
+      '余额　灯油 0123456789 ／ 心魔核',
+      '本局未带回灯油或心魔核',
+      '点灯 · 油 核',
+      '杀敌 剩余铜钱 带回 0',
+      '同种子精英灯油已领',
+      '夜市存档不可用 未保存 未入账的奖励将随离开丢失',
+      '其他标签已更新夜市，请刷新',
+      '仍然同种子重开 仍然开新一局 返回结算 进夜市 重试保存 同种子重开 [R] 新一局',
+      '长明灯桃符炉双风开局满血，上限每层+5轻击基础伤害6→7纸4重12切形冷却0.9秒翻滚275已点购买窗口关闭本未带回油不足核',
+      '攻跳切疾翻开店离开',
+    ];
+    const missing = new Set<string>();
+    for (const s of domStrings) {
+      for (const ch of s) {
+        if (ch === ' ' || ch === '\n') continue;
+        if (!PIXEL_FONT_DATA.glyphs[ch]) {
+          missing.add(ch);
+        }
+      }
+    }
+    expect([...missing]).toEqual([]);
+  });
 });

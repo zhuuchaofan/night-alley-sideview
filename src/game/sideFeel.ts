@@ -1,7 +1,5 @@
 import {
   SIDE_ENEMY_BODY_HEIGHT,
-  SIDE_ENEMY_BODY_OFFSET_X,
-  SIDE_ENEMY_BODY_OFFSET_Y,
   SIDE_ENEMY_BODY_WIDTH,
 } from './balance.ts';
 
@@ -78,18 +76,18 @@ export const SIDE_COIN_SCATTER_DURATION = 0.24;
 export const SIDE_COIN_SCATTER_HOP_PEAK = 9;
 export const SIDE_COIN_SCATTER_VISUAL_SCALE = 0.4;
 
-/** Afterimage ghosts during roll / dash: spawn interval (s), fade time (ms). */
+/** Afterimage ghosts during roll / dash: spawn interval (s), lifetime (ms). */
 export const SIDE_AFTERIMAGE_INTERVAL_SECONDS = 0.04;
 export const SIDE_AFTERIMAGE_LIFETIME_MS = 200;
-export const SIDE_ROLL_AFTERIMAGE_ALPHA = 0.25;
-export const SIDE_DASH_AFTERIMAGE_ALPHA = 0.35;
-/** Dash ghosts are stretched horizontally; roll ghosts are not. */
-export const SIDE_DASH_AFTERIMAGE_STRETCH_X = 1.4;
 
-/** Squash & stretch (scale factors, durations in seconds). */
-export const SIDE_SQUASH_CROUCH = { sx: 1.2, sy: 0.8 };
-export const SIDE_SQUASH_STRETCH = { sx: 0.88, sy: 1.12 };
-export const SIDE_SQUASH_LAND = { sx: 1.15, sy: 0.85 };
+/**
+ * Squash & stretch (scale factors, durations in seconds).
+ * Converged to 1/16th steps (0.875/1.125 -> 56x72px, 0.9375/1.0625 -> 60x68px on 64x64)
+ * so scaled sprites stay on even 2px boundaries while keeping crisp game feel.
+ */
+export const SIDE_SQUASH_CROUCH = { sx: 1.125, sy: 0.875 };
+export const SIDE_SQUASH_STRETCH = { sx: 0.9375, sy: 1.0625 };
+export const SIDE_SQUASH_LAND = { sx: 1.125, sy: 0.875 };
 export const SIDE_SQUASH_CROUCH_SECONDS = 0.08;
 export const SIDE_SQUASH_STRETCH_SECONDS = 0.1;
 export const SIDE_SQUASH_LAND_SECONDS = 0.08;
@@ -246,15 +244,21 @@ export function compensatePlayerBodyScale(sx: number, sy: number): PlayerBodyCom
 
 /**
  * Body size/offset that keeps an enemy's physics body fixed at 28x46
- * regardless of visual scale (elite 1.25x, boss 1.6x, contact flash 1.18x).
+ * regardless of visual scale or sprite grid size (32x32 origin=32, 40x40 origin=40, 64x64 origin=64).
  */
-export function compensateEnemyBodyScale(sx: number, sy: number = sx): PlayerBodyCompensation {
+export function compensateEnemyBodyScale(
+  sx: number,
+  sy: number = sx,
+  origin: number = SIDE_PLAYER_TEXTURE_ORIGIN,
+): PlayerBodyCompensation {
+  const baseOffsetX = origin - SIDE_ENEMY_BODY_WIDTH / 2;
+  const baseOffsetY = origin + 22 - SIDE_ENEMY_BODY_HEIGHT;
   return compensateBodyScale(
     SIDE_ENEMY_BODY_WIDTH,
     SIDE_ENEMY_BODY_HEIGHT,
-    SIDE_ENEMY_BODY_OFFSET_X,
-    SIDE_ENEMY_BODY_OFFSET_Y,
-    SIDE_PLAYER_TEXTURE_ORIGIN,
+    baseOffsetX,
+    baseOffsetY,
+    origin,
     sx,
     sy,
   );

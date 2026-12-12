@@ -369,7 +369,9 @@ export const SIDE_ENEMY_BODY_OFFSET_Y = 8;
 /**
  * 敌人精灵可见宽度 (display px): 32 格贴图可见列 × 2 (SPRITE_PIXEL_SCALE) × visualScale。
  * 由 src/data/pixelart.ts 实测: paper/lantern 列 5–26 (22 格), swift 列 2–27 (26 格),
- * shooter 列 3–29 (27 格), elite 列 1–30 (30 格), boss 列 0–31 (32 格)。
+ * shooter 列 3–29 (27 格), elite (40×40) 列 2–38 (37 格), boss (64×64) 列 8–57 (50 格)。
+ * elite 和 boss 原先分别用 1.25 / 1.6 非整数缩放，已重画到 40×40 与 64×64 网格，visualScale = 1，
+ * 与主角同为 2 逻辑像素网格。
  * 怪分离按身体盒 28px 分时, 可见画 (44–54px) 仍重叠 16px 以上、画面糊成一团,
  * 所以分离改按可见宽度 (见 applyEnemySeparation); 身体盒仍是 28×46, 接触判定不动。
  */
@@ -378,8 +380,8 @@ export const SIDE_ENEMY_VISUAL_WIDTH: Record<EnemyKind, number> = {
   lantern: 44,
   swift: 52,
   shooter: 54,
-  elite: 75,
-  boss: 102,
+  elite: 74,
+  boss: 100,
 };
 /** 视觉分离空隙: 同层两怪可见边缘之间留的空隙 (白底贴图贴边仍会糊成一团)。 */
 export const SIDE_ENEMY_VISUAL_GAP = 8;
@@ -425,7 +427,7 @@ export function sideEnemyStatsForKind(kind: EnemyKind): SideEnemyConfig {
       contactDamage: SIDE_BOSS_LUNGE_DAMAGE,
       attackCooldown: BOSS_ATTACK_COOLDOWN,
       coinDrops: 0,
-      visualScale: 1.6,
+      visualScale: 1,
       visualWidth: SIDE_ENEMY_VISUAL_WIDTH.boss,
       stunScale: 0.25,
     };
@@ -439,7 +441,7 @@ export function sideEnemyStatsForKind(kind: EnemyKind): SideEnemyConfig {
       contactDamage: ENEMY_CONTACT_DAMAGE,
       attackCooldown: SIDE_ENEMY_CONTACT_COOLDOWN,
       coinDrops: ELITE_XP_ORBS, // 3
-      visualScale: 1.25,
+      visualScale: 1,
       visualWidth: SIDE_ENEMY_VISUAL_WIDTH.elite,
       stunScale: 0.5,
     };
