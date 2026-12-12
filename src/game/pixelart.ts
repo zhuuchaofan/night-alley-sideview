@@ -443,7 +443,7 @@ export function buildNightAlleyBackdrop(scene: Phaser.Scene, topY: number, stree
   // Wall lanterns with a short, dim arc below the body.
   const lanternYs = topY > 0 ? [185, 415] : [165, 395];
   for (const ly of streetLanterns ? lanternYs : []) {
-    scene.add.image(47, ly + 2, 'lantern_glow').setAlpha(0.45).setDepth(2);
+    scene.add.image(47, ly + 2, 'lantern_glow').setDepth(2);
     const leftLantern = scene.add.image(40, ly, 'wall_lantern').setDepth(3);
     scene.tweens.add({
       targets: leftLantern,
@@ -454,7 +454,7 @@ export function buildNightAlleyBackdrop(scene: Phaser.Scene, topY: number, stree
       ease: 'Sine.inOut',
     });
 
-    scene.add.image(ARENA_WIDTH - 47, ly + 2, 'lantern_glow').setFlipX(true).setAlpha(0.45).setDepth(2);
+    scene.add.image(ARENA_WIDTH - 47, ly + 2, 'lantern_glow').setFlipX(true).setDepth(2);
     const rightLantern = scene.add
       .image(ARENA_WIDTH - 40, ly, 'wall_lantern')
       .setFlipX(true)
@@ -504,22 +504,48 @@ export function drawAlleyRoom(
   const floor = scene.add.graphics().setDepth(4.5);
   objects.push(wall, floor);
 
-  const rect = (color: number, x: number, y: number, w: number, h: number, alpha = 1): void => {
-    wall.fillStyle(color, alpha).fillRect(x, y, w, h);
+  const rect = (color: number, x: number, y: number, w: number, h: number): void => {
+    wall.fillStyle(color, 1).fillRect(x, y, w, h);
   };
-  const shape = (color: number, vertices: [number, number][], alpha = 1): void => {
-    wall.fillStyle(color, alpha).fillPoints(vertices.map(([x, y]) => ({ x, y })), true);
+  const shape = (color: number, vertices: [number, number][]): void => {
+    if (vertices.length < 3) return;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const [, y] of vertices) {
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+    const yStart = Math.floor(minY / 2) * 2;
+    const yEnd = Math.ceil(maxY / 2) * 2;
+    wall.fillStyle(color, 1);
+    for (let y = yStart; y < yEnd; y += 2) {
+      const sy = y + 1;
+      const xs: number[] = [];
+      for (let i = 0; i < vertices.length; i += 1) {
+        const [x1, y1] = vertices[i];
+        const [x2, y2] = vertices[(i + 1) % vertices.length];
+        if ((y1 <= sy && y2 > sy) || (y2 <= sy && y1 > sy)) {
+          xs.push(x1 + ((sy - y1) * (x2 - x1)) / (y2 - y1));
+        }
+      }
+      xs.sort((a, b) => a - b);
+      for (let i = 0; i + 1 < xs.length; i += 2) {
+        const x0 = Math.round(xs[i] / 2) * 2;
+        const x1 = Math.round(xs[i + 1] / 2) * 2;
+        if (x1 > x0) wall.fillRect(x0, y, x1 - x0, 2);
+      }
+    }
   };
-  const prop = (key: PixelArtKey, x: number, y: number, depth = 3, scale = 1, alpha = 1): void => {
-    objects.push(scene.add.image(x + sceneryX, y, key).setDepth(depth).setScale(scale).setAlpha(alpha));
+  const prop = (key: PixelArtKey, x: number, y: number, depth = 3, scale = 1): void => {
+    objects.push(scene.add.image(x + sceneryX, y, key).setDepth(depth).setScale(scale));
   };
 
   const brick = (x: number, y: number, width: number, bottom: number): void => {
-    rect(0x1b2a4a, x, y, width, bottom - y, 0.64);
+    rect(0x10182b, x, y, width, bottom - y);
     for (let row = y + 16; row < bottom; row += 22) {
-      rect(0x10182b, x, row, width, 2, 0.56);
+      rect(0x1b2a4a, x, row, width, 2);
       for (let col = x + ((row - y) % 4 === 0 ? 28 : 52); col < x + width; col += 76) {
-        rect(0x10182b, col, row, 2, Math.min(22, bottom - row), 0.56);
+        rect(0x1b2a4a, col, row, 2, Math.min(22, bottom - row));
       }
     }
   };
@@ -533,7 +559,7 @@ export function drawAlleyRoom(
 
   const roof = (x: number, y: number, w: number): void => {
     rect(0x10182b, x, y, w, 12);
-    rect(0x2e4a73, x + 6, y, w - 12, 2, 0.72);
+    rect(0x1b2a4a, x + 6, y, w - 12, 2);
     for (let tile = x + 8; tile < x + w - 6; tile += 14) {
       rect(0x1b2a4a, tile, y + 4, 8, 6);
     }
@@ -541,8 +567,7 @@ export function drawAlleyRoom(
 
   const lantern = (x: number, y: number, hangerY: number): void => {
     rect(0x2e2118, x, hangerY, 4, y - hangerY);
-    rect(0x5a3a22, x - 24, y - 18, 48, 70, 0.22);
-    rect(0x8a5a33, x - 20, y - 10, 40, 36, 0.21);
+    prop('lantern_glow', x, y + 2, 2.9);
     prop('wall_lantern', x, y);
   };
 
@@ -555,7 +580,11 @@ export function drawAlleyRoom(
   const crate = (x: number, y: number): void => {
     prop('decor_crate', x, y);
     const patch = scene.add.graphics().setDepth(3.1);
-    patch.fillStyle(0x17120c).fillTriangle(x - 10, y + 2, x - 10, y + 10, x - 2, y + 10);
+    patch.fillStyle(0x17120c, 1);
+    patch.fillRect(x - 10, y + 2, 2, 2);
+    patch.fillRect(x - 10, y + 4, 4, 2);
+    patch.fillRect(x - 10, y + 6, 6, 2);
+    patch.fillRect(x - 10, y + 8, 8, 2);
     objects.push(patch);
   };
   const bracket = (x: number, y: number): void => {
@@ -595,42 +624,41 @@ export function drawAlleyRoom(
 
   if (type === 'boss') {
     // 祠堂的背墙压住远墙窗光，檐、石柱与门槛构成同一进深。
-    rect(0x10182b, 0, 86, 960, 414, 0.78);
+    rect(0x10182b, 0, 86, 960, 414);
     brick(108, 168, 744, 500);
-    rect(0x10182b, 108, 168, 744, 332, 0.48);
     shape(0x17120c, [[82, 170], [146, 148], [814, 148], [880, 170], [880, 190], [82, 190]]);
     roof(84, 174, 794);
     for (const x of [86, 314, 616, 814]) {
       rect(0x17120c, x, 186, 32, 314);
       rect(0x2e2118, x + 4, 188, 4, 280);
       rect(0x1b2a4a, x - 6, 472, 44, 28);
-      rect(0x2e4a73, x - 6, 472, 44, 2, 0.52);
+      rect(0x2e4a73, x - 6, 472, 44, 2);
     }
     rect(0x17120c, 366, 222, 228, 274);
     rect(0x2e2118, 380, 236, 200, 254);
     for (const x of [390, 484]) {
-      rect(0xb03a2e, x, 254, 86, 228, 0.57);
-      rect(0x17120c, x + 8, 266, 68, 98, 0.44);
-      rect(0x17120c, x + 8, 388, 68, 82, 0.44);
-      rect(0xb03a2e, x + 10, 266, 64, 2, 0.5);
+      rect(0xb03a2e, x, 254, 86, 228);
+      rect(0x17120c, x + 8, 266, 68, 98);
+      rect(0x17120c, x + 8, 388, 68, 82);
+      rect(0xb03a2e, x + 10, 266, 64, 2);
       rect(0x5a3a22, x + 10, 388, 64, 2);
     }
     rect(0x5a3a22, 362, 228, 236, 14);
-    rect(0x8a5a33, 362, 228, 236, 2, 0.62);
+    rect(0x8a5a33, 362, 228, 236, 2);
     rect(0x17120c, 465, 407, 30, 8);
     rect(0x8a5a33, 468, 408, 6, 4);
     rect(0x8a5a33, 486, 408, 6, 4);
     rect(0x10182b, 360, 482, 240, 18);
-    rect(0x2e4a73, 360, 484, 240, 2, 0.7);
+    rect(0x2e4a73, 360, 484, 240, 2);
     rect(0x1b2a4a, 350, 494, 260, 6);
     for (const x of [338, 622]) {
       rect(0x2e2118, x, 196, 2, 70);
-      prop('decor_mourning_lantern', x, 282, 3, 2, 0.87);
+      prop('decor_mourning_lantern', x, 282, 3, 2);
     }
 
     // 香脚、炉沿与烟线对在同一格，暗墙一直延伸到檐下。
     rect(0x17120c, 118, 454, 44, 8);
-    rect(0x8a5a33, 118, 454, 44, 2, 0.68);
+    rect(0x8a5a33, 118, 454, 44, 2);
     rect(0x2e2118, 122, 462, 36, 10);
     rect(0x2e2118, 122, 470, 6, 30);
     rect(0x2e2118, 152, 470, 6, 30);
@@ -641,7 +669,7 @@ export function drawAlleyRoom(
     rect(0x8a5a33, 140, 426, 2, 14);
     rect(0xb03a2e, 140, 426, 2, 2);
     const smoke = scene.add.image(sceneryX + 140, 388, 'decor_smoke')
-      .setDepth(3).setDisplaySize(24, 76).setAlpha(0.48);
+      .setDepth(3).setDisplaySize(24, 76);
     objects.push(smoke);
     paper(151, 432);
     paper(155, 434);
@@ -649,8 +677,8 @@ export function drawAlleyRoom(
   } else if (type === 'entrance') {
     // 远瓦脊藏在两段相接铺檐和不等高的砖山墙后。
     shape(0x1b2a4a, [[344, 240], [402, 198], [492, 198], [580, 240]]);
-    rect(0x2e4a73, 402, 198, 90, 2, 0.64);
-    shape(0x1b2a4a, [[580, 268], [644, 222], [724, 222], [776, 268]], 0.73);
+    rect(0x2e4a73, 402, 198, 90, 2);
+    shape(0x1b2a4a, [[580, 268], [644, 222], [724, 222], [776, 268]]);
     brick(64, 264, 322, 500);
     brick(384, 244, 270, 500);
     shape(0x1b2a4a, [[64, 264], [64, 228], [160, 188], [208, 188], [208, 264]]);
@@ -660,18 +688,18 @@ export function drawAlleyRoom(
     window(284, 292, 44, 62);
     window(466, 276, 72, 40);
     rect(0x17120c, 100, 310, 166, 190);
-    rect(0x2e4a73, 106, 328, 154, 172, 0.46);
+    rect(0x1b2a4a, 106, 328, 154, 172);
     rect(0x5a3a22, 100, 310, 166, 4);
     for (let y = 334; y < 500; y += 8) {
-      rect(0x10182b, 106, y, 154, 2, 0.86);
+      rect(0x10182b, 106, y, 154, 2);
     }
-    rect(0x5a3a22, 106, 492, 154, 6, 0.54);
+    rect(0x5a3a22, 106, 492, 154, 6);
     rect(0x5a3a22, 170, 474, 22, 8);
     rect(0x8a5a33, 174, 474, 12, 2);
     rect(0x17120c, 178, 478, 4, 4);
 
     rect(0x1b2a4a, 266, 306, 26, 194);
-    rect(0x5a3a22, 266, 330, 26, 22, 0.56);
+    rect(0x5a3a22, 266, 330, 26, 22);
     rect(0x2e2118, 255, 336, 48, 14);
     rect(0x5a3a22, 255, 336, 48, 2);
     objects.push(addPixelText(scene, 279, 343, '87-12', {
@@ -683,28 +711,27 @@ export function drawAlleyRoom(
       rect(0x17120c, x, 442, 12, 58);
       rect(0x2e2118, x, 442, 4, 58);
     }
-    rect(0x17120c, 408, 320, 228, 64, 0.72);
+    rect(0x17120c, 408, 320, 228, 64);
     window(434, 324, 146, 36);
     for (const x of [430, 606]) {
       rect(0x2e2118, x - 8, 378, 24, 18);
-      shape(0x5a3a22, [[x - 2, 378], [x + 14, 378], [x + 4, 392], [x - 2, 392]], 0.63);
+      shape(0x5a3a22, [[x - 2, 378], [x + 14, 378], [x + 4, 392], [x - 2, 392]]);
     }
 
     // 影壁端面和石墩之间露出转向右后的石板路。
     brick(648, 324, 114, 488);
-    shape(0x1b2a4a, [[762, 324], [794, 344], [794, 464], [762, 488]]);
-    shape(0x10182b, [[762, 324], [794, 344], [794, 464], [762, 488]], 0.45);
+    shape(0x10182b, [[762, 324], [794, 344], [794, 464], [762, 488]]);
     roof(638, 318, 128);
     shape(0x1b2a4a, [[658, 500], [764, 476], [816, 426], [852, 426], [828, 484], [880, 500]]);
-    shape(0x2e4a73, [[704, 498], [772, 479], [818, 440], [808, 455], [775, 484], [728, 498]], 0.78);
+    shape(0x2e4a73, [[704, 498], [772, 479], [818, 440], [808, 455], [775, 484], [728, 498]]);
     shape(0x10182b, [[766, 490], [816, 493], [826, 497], [784, 495]]);
     shape(0x10182b, [[794, 466], [838, 465], [836, 468], [792, 470]]);
     shape(0x10182b, [[809, 447], [850, 445], [849, 448], [805, 450]]);
     rect(0x10182b, 858, 294, 40, 206);
     rect(0x1b2a4a, 862, 304, 32, 184);
-    rect(0x2e4a73, 862, 310, 6, 158, 0.71);
-    rect(0x5a3a22, 862, 354, 30, 78, 0.44);
-    rect(0x2e4a73, 850, 474, 52, 12, 0.77);
+    rect(0x2e4a73, 862, 310, 6, 158);
+    rect(0x5a3a22, 862, 354, 30, 78);
+    rect(0x2e4a73, 850, 474, 52, 12);
     rect(0x1b2a4a, 844, 486, 60, 14);
     roof(852, 294, 50);
     for (const x of [117, 206]) {
@@ -712,18 +739,18 @@ export function drawAlleyRoom(
       lantern(x, 288, 270);
     }
     paper(206, 361);
-    floor.fillStyle(0x8a5a33, 0.58).fillRect(70, 504, 56, 2).fillRect(836, 504, 48, 2);
+    floor.fillStyle(0x5a3a22).fillRect(70, 504, 56, 2).fillRect(836, 504, 48, 2);
   } else {
     // 远处只露两段低对比屋脊，近墙在檐底连续。
-    shape(0x1b2a4a, [[64, 222], [126, 174], [264, 174], [340, 222]], 0.52);
-    shape(0x1b2a4a, [[482, 222], [574, 192], [756, 192], [836, 222]], 0.58);
-    rect(0x2e4a73, 126, 174, 138, 2, 0.34);
-    rect(0x2e4a73, 574, 192, 182, 2, 0.4);
+    shape(0x1b2a4a, [[64, 222], [126, 174], [264, 174], [340, 222]]);
+    shape(0x1b2a4a, [[482, 222], [574, 192], [756, 192], [836, 222]]);
+    rect(0x2e4a73, 126, 174, 138, 2);
+    rect(0x2e4a73, 574, 192, 182, 2);
     brick(64, 226, 832, 500);
     roof(64, 222, 832);
     for (const { x, y, w } of platforms) {
       for (const end of [x - w / 2 + 14, x + w / 2 - 22]) {
-        rect(0x17120c, end - 4, y - 6, 20, 22, 0.54);
+        rect(0x17120c, end - 4, y - 6, 20, 22);
         shape(0x2e2118, [[end, y + 8], [end + 12, y + 8], [end + 2, y + 18], [end, y + 18]]);
       }
     }
@@ -732,20 +759,20 @@ export function drawAlleyRoom(
 
     if (type === 'combat' && slot === 1) {
       // 晾衣搭在收起的摊棚后，摊脚以木箱和竹筐压住。
-      prop('decor_clothesline', 225, 320, 3, 2, 0.79);
+      prop('decor_clothesline', 225, 320, 3, 2);
       rect(0x2e2118, 102, 318, 6, 178);
       rect(0x2e2118, 252, 346, 6, 146);
       shape(0x10182b, [[96, 338], [224, 338], [264, 360], [116, 358]]);
-      shape(0x4e7a5a, [[100, 342], [224, 342], [258, 358], [116, 354]], 0.64);
+      shape(0x4e7a5a, [[100, 342], [224, 342], [258, 358], [116, 354]]);
       shape(0x1b2a4a, [[138, 344], [156, 344], [171, 355], [148, 355]]);
       shape(0x1b2a4a, [[188, 344], [206, 344], [228, 357], [208, 357]]);
-      prop('decor_stall', 256, 352, 3, 1, 0.67);
+      prop('decor_stall', 256, 352, 3, 1);
       crate(244, 486);
-      prop('decor_basket', 278, 487, 4, 0.85, 0.74);
+      prop('decor_basket', 278, 487, 4, 0.85);
       prop('decor_basket', 274, 492, 4);
       prop('decor_clutter', 336, 496, 4);
-      shape(0x4e7a5a, [[306, 494], [318, 492], [314, 498], [308, 498]], 0.76);
-      shape(0x4e739e, [[348, 494], [356, 494], [360, 498], [350, 498]], 0.66);
+      shape(0x4e7a5a, [[306, 494], [318, 492], [314, 498], [308, 498]]);
+      shape(0x4e739e, [[348, 494], [356, 494], [360, 498], [350, 498]]);
       rect(0x8a5a33, 312, 408, 24, 2);
       rect(0x5a3a22, 322, 410, 4, 10);
       paper(348, 375);
@@ -754,15 +781,15 @@ export function drawAlleyRoom(
     } else if (type === 'combat') {
       bracket(102, 238);
       roof(64, 224, 180);
-      prop('decor_stall', 448, 352, 3, 2, 0.67);
+      prop('decor_stall', 448, 352, 3, 2);
       crate(520, 476);
       paper(542, 426);
       roof(794, 192, 102);
     } else if (type === 'chest') {
       // 烛台贴着箱右角，光只擦过近旁石面。
-      rect(0x10182b, 402, 364, 154, 136, 0.86);
+      rect(0x10182b, 402, 364, 154, 136);
       rect(0x2e2118, 410, 378, 8, 122);
-      rect(0x5a3a22, 492, 454, 36, 44, 0.46);
+      rect(0x5a3a22, 492, 454, 36, 44);
       prop('decor_candle', 519, 482, 4);
       shape(0x5a3a22, [[64, 272], [84, 244], [138, 244], [164, 272], [164, 286],
         [146, 286], [130, 264], [94, 264], [80, 286], [64, 286]]);
@@ -770,7 +797,7 @@ export function drawAlleyRoom(
       rect(0xb03a2e, 426, 398, 70, 4);
       paper(503, 416);
       crate(386, 468);
-      floor.fillStyle(0x8a5a33, 0.52).fillRect(494, 502, 42, 2);
+      floor.fillStyle(0x5a3a22).fillRect(494, 502, 42, 2);
     } else if (type === 'shop') {
       rect(0x17120c, 110, 318, 158, 132);
       rect(0x2e2118, 116, 326, 146, 116);
@@ -779,11 +806,11 @@ export function drawAlleyRoom(
           const x = 122 + col * 27;
           const y = 332 + row * 26;
           rect(0x17120c, x, y, 24, 22);
-          rect(0x5a3a22, x + 2, y + 2, 20, 16, 0.6);
-          rect(0x8a5a33, x + 10, y + 9, 4, 2, 0.7);
+          rect(0x5a3a22, x + 2, y + 2, 20, 16);
+          rect(0x8a5a33, x + 10, y + 9, 4, 2);
         }
       }
-      rect(0x8a5a33, 174, 312, 60, 18, 0.27);
+      rect(0x5a3a22, 174, 312, 60, 18);
       prop('sign_medicine', 189, 306);
       prop('decor_candle', 222, 322, 3, 0.75);
       shape(0x4e7a5a, [[230, 302], [240, 298], [238, 308], [242, 312], [232, 316]]);
@@ -802,20 +829,20 @@ export function drawAlleyRoom(
       // 黑坛、面具和符绳一起嵌在墙龛。
       shape(0x10182b, [[106, 500], [106, 327], [142, 292], [268, 292], [306, 328], [306, 500]]);
       shape(0x17120c, [[118, 500], [118, 332], [148, 304], [262, 304], [294, 334], [294, 500]]);
-      rect(0x2e4a73, 104, 332, 4, 134, 0.62);
+      rect(0x2e4a73, 104, 332, 4, 134);
       rect(0x2e2118, 206, 304, 2, 34);
-      prop('decor_mask', 207, 369, 3, 2, 0.55);
+      prop('decor_mask', 207, 369, 3, 2);
       bracket(206, 294);
       vents(340, 436);
       rect(0x5a3a22, 154, 410, 106, 2);
       for (const [x, y] of [[169, 420], [205, 425], [241, 421]]) {
         rect(0x8a5a33, x, 410, 2, y - 410);
-        prop('decor_talisman', x, y + 8, 3, 0.75, 0.74);
+        prop('decor_talisman', x, y + 8, 3, 0.75);
       }
       rect(0x10182b, 148, 458, 118, 42);
       rect(0x2e2118, 142, 456, 130, 8);
-      rect(0x5a3a22, 146, 456, 122, 2, 0.68);
-      rect(0x2e2118, 164, 468, 86, 18, 0.7);
+      rect(0x5a3a22, 146, 456, 122, 2);
+      rect(0x2e2118, 164, 468, 86, 18);
       paper(232, 424);
       for (const x of [147, 267]) {
         rect(0x2e4a73, x - 8, 476, 16, 18);
@@ -831,6 +858,7 @@ export function drawAlleyRoom(
   const courtyard = type === 'elite' || type === 'boss';
   const stoneWidth = courtyard ? 96 : 64;
   floor.fillStyle(0x1b2a4a).fillRect(64, 504, 832, 36);
+  floor.fillStyle(0x2e4a73).fillRect(64, 504, 832, 2);
   const stoneEdge = type === 'entrance' || (type === 'combat' && slot === 1) ? 0x5a3a22 : 0x2e4a73;
   floor.fillStyle(stoneEdge).fillRect(64, 516, 832, 2);
   for (let x = 64; x < 896; x += stoneWidth) {
